@@ -173,23 +173,22 @@ public final class TablaReputacion {
     /**
      * Builds an immutable outgoing gossip fragment without mutating this table.
      *
+     * <p>Every transmitted report is a faithful copy of what this agent holds (subject only to
+     * {@code etaOmision}); no agent ever rewrites another observer's entry in transit.
+     *
      * @param tamanoFragmento max number of observed agents to include ({@code <= 0} sends all)
      * @param etaOmision per-report transmission omission probability ({@code ∈ [0, 1]}); omitted
      *     reports are simply dropped in transit so replicated state is never corrupted
-     * @param objetivoFofoqueiro optional target whose {@code buenas <-> malas} are swapped in
-     *     transit (never in local state)
      * @param rng seeded RNG
      */
     public Map<AgenteId, Map<AgenteId, Cuentas>> prepararFragmento(
             int tamanoFragmento,
             double etaOmision,
-            AgenteId objetivoFofoqueiro,
             RandomGenerator rng) {
         if (tabla.isEmpty()) {
             return Collections.emptyMap();
         }
-        List<AgenteId> seleccionados =
-                seleccionarObservados(tamanoFragmento, objetivoFofoqueiro, rng);
+        List<AgenteId> seleccionados = seleccionarObservados(tamanoFragmento, rng);
         Map<AgenteId, Map<AgenteId, Cuentas>> fragmento =
                 new HashMap<>(seleccionados.size() * 2);
         for (AgenteId obs : seleccionados) {
@@ -197,16 +196,8 @@ public final class TablaReputacion {
             if (orig == null || orig.isEmpty()) {
                 continue;
             }
-            boolean swapFofoca = objetivoFofoqueiro != null && objetivoFofoqueiro.equals(obs);
-            if (!swapFofoca && etaOmision == 0.0) {
+            if (etaOmision == 0.0) {
                 fragmento.put(obs, new HashMap<>(orig));
-            } else if (etaOmision == 0.0) {
-                Map<AgenteId, Cuentas> out = new HashMap<>(orig.size() * 2);
-                for (Map.Entry<AgenteId, Cuentas> e : orig.entrySet()) {
-                    Cuentas c = e.getValue();
-                    out.put(e.getKey(), new Cuentas(c.malas(), c.buenas(), c.ultimaRonda()));
-                }
-                fragmento.put(obs, out);
             } else {
                 // Canonical key order so omission RNG draws are 100% deterministic across runs.
                 AgenteId[] keys = orig.keySet().toArray(new AgenteId[0]);
@@ -216,11 +207,7 @@ public final class TablaReputacion {
                     if (rng.nextDouble() < etaOmision) {
                         continue;
                     }
-                    Cuentas c = orig.get(k);
-                    if (swapFofoca) {
-                        c = new Cuentas(c.malas(), c.buenas(), c.ultimaRonda());
-                    }
-                    out.put(k, c);
+                    out.put(k, orig.get(k));
                 }
                 if (!out.isEmpty()) {
                     fragmento.put(obs, out);
@@ -230,8 +217,7 @@ public final class TablaReputacion {
         return fragmento;
     }
 
-    private List<AgenteId> seleccionarObservados(
-            int tamanoFragmento, AgenteId obligatorio, RandomGenerator rng) {
+    private List<AgenteId> seleccionarObservados(int tamanoFragmento, RandomGenerator rng) {
         int total = observadosOrdenados.size();
         if (tamanoFragmento <= 0 || total <= tamanoFragmento) {
             return observadosOrdenados;
@@ -240,16 +226,7 @@ public final class TablaReputacion {
         List<AgenteId> elegidos = new ArrayList<>(tamanoFragmento);
         boolean[] usado = new boolean[total];
 
-        if (obligatorio != null) {
-            Integer pos = indiceObservado.get(obligatorio);
-            if (pos != null) {
-                usado[pos] = true;
-                elegidos.add(obligatorio);
-            }
-        }
-
-        int restantesCupo = tamanoFragmento - elegidos.size();
-        int cupoRecientes = Math.max(1, restantesCupo / 2);
+        int cupoRecientes = Math.max(1, tamanoFragmento / 2);
 
         for (int pick = 0; pick < cupoRecientes; pick++) {
             int bestIdx = -1;

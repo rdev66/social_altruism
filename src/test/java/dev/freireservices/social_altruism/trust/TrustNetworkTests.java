@@ -157,31 +157,30 @@ public class TrustNetworkTests {
     }
 
     /**
-     * Defect 1.4 (Count conservation, Option 1A):
-     * <ul>
-     *   <li>With {@code pctFofoqueiro == 0} (across {@code etaOmision > 0}, {@code etaLectura > 0},
-     *       {@code f > 0}, and {@code pesoDesconocido}), every entry {@code (observado, observador)}
-     *       in every agent's table satisfies {@code buenas + malas <= interaccionesReales}.
-     *   <li>With {@code pctFofoqueiro > 0} (where transit {@code buenas <-> malas} swaps merge via
-     *       {@code Math.max}), every entry satisfies {@code max(buenas, malas) <= interaccionesReales}
-     *       (hence {@code buenas + malas <= 2 * interaccionesReales}) and own-authored slots still
-     *       satisfy strict {@code buenas + malas <= interaccionesReales}.
-     * </ul>
+     * Defect 1.4 + Defect 4c (Strict count conservation): across ALL parameter combinations
+     * (including {@code etaOmision > 0}, {@code etaLectura > 0}, {@code f > 0}, {@code
+     * pesoDesconocido}, and {@code pctFofoqueiro > 0}), every entry {@code (observado, observador)}
+     * in every agent's table satisfies:
+     * {@code buenas + malas <= interaccionesReales(observador, observado) +
+     * difamacionesEmitidas(observador, observado)}.
      */
     @Test
     public void countConservationInvariantHoldsAcrossNoiseAndFofoqueiro() {
-        double[][] cleanCombos = {
-            {0, 0.0, 0.0, 1.0, 0.5},
-            {2, 0.1, 0.0, 0.5, 0.5},
-            {2, 0.3, 0.3, 0.0, 0.0},
-            {4, 0.3, 0.3, 1.0, 1.0},
+        // {f, etaOmision, etaLectura, firmeza, pctFofoqueiro, pesoDesconocido}
+        double[][] combos = {
+            {0, 0.0, 0.0, 1.0, 0.0, 0.5},
+            {2, 0.1, 0.0, 0.5, 0.0, 0.5},
+            {2, 0.3, 0.3, 0.0, 0.0, 0.0},
+            {4, 0.3, 0.3, 1.0, 0.0, 1.0},
+            {2, 0.1, 0.3, 0.5, 0.15, 0.5},
+            {4, 0.3, 0.3, 1.0, 0.20, 1.0},
         };
         long seedBase = 8800L;
-        for (int idx = 0; idx < cleanCombos.length; idx++) {
-            double[] p = cleanCombos[idx];
+        for (int idx = 0; idx < combos.length; idx++) {
+            double[] p = combos[idx];
             RedConfianzaConfig cfg =
                     RedConfianzaConfig.defaults(
-                                    (int) p[0], p[1], p[2], p[3], 0.30, 0.0, 0.50, p[4])
+                                    (int) p[0], p[1], p[2], p[3], 0.30, p[4], 0.50, p[5])
                             .withDimensiones(40, 6, 80, 10);
             MotorRedConfianza.ResultadoEjecucion res =
                     MotorRedConfianza.ejecutar(cfg, seedBase + idx);
@@ -194,7 +193,20 @@ public class TrustNetworkTests {
             }
             assertThat("Simulation must have real interactions", totalInteracciones, greaterThan(0L));
 
-            for (AgenteEstado a : res.agentes()) {
+            long totalDifamaciones = 0L;
+            for (long[] row : res.difamacionesEmitidas()) {
+                for (long v : row) {
+                    totalDifamaciones += v;
+                }
+            }
+            if (p[4] == 0.0) {
+                assertEquals("No slander without FOFOQUEIROs", 0L, totalDifamaciones);
+            } else {
+                assertThat("FOFOQUEIROs must emit signed slander", totalDifamaciones, greaterThan(0L));
+            }
+
+            List<AgenteEstado> agentes = res.agentes();
+            for (AgenteEstado a : agentes) {
                 Map<AgenteId, Map<AgenteId, Cuentas>> snap = a.tabla().snapshot();
                 for (Map.Entry<AgenteId, Map<AgenteId, Cuentas>> obsEntry : snap.entrySet()) {
                     AgenteId observado = obsEntry.getKey();
@@ -202,6 +214,7 @@ public class TrustNetworkTests {
                         AgenteId observador = repEntry.getKey();
                         Cuentas c = repEntry.getValue();
                         long reales = res.interaccionesReales(observador, observado);
+                        long difamaciones = res.difamacionesEmitidas(observador, observado);
                         assertThat(
                                 "Strict count conservation for combo "
                                         + idx
@@ -213,39 +226,17 @@ public class TrustNetworkTests {
                                         + observador
                                         + ")",
                                 c.buenas() + c.malas(),
-                                lessThanOrEqualTo(reales));
-                    }
-                }
-            }
-        }
+                                lessThanOrEqualTo(reales + difamaciones));
 
-        // Option 1A with FOFOQUEIRO > 0: max(buenas, malas) <= interaccionesReales (and sum <= 2x),
-        // while own-authored entries remain strictly <= interaccionesReales.
-        RedConfianzaConfig fofoCfg =
-                RedConfianzaConfig.defaults(2, 0.1, 0.3, 0.5, 0.30, 0.15, 0.50, 0.50)
-                        .withDimensiones(40, 6, 80, 10);
-        MotorRedConfianza.ResultadoEjecucion fofoRes = MotorRedConfianza.ejecutar(fofoCfg, 9901L);
-        for (AgenteEstado a : fofoRes.agentes()) {
-            Map<AgenteId, Map<AgenteId, Cuentas>> snap = a.tabla().snapshot();
-            for (Map.Entry<AgenteId, Map<AgenteId, Cuentas>> obsEntry : snap.entrySet()) {
-                AgenteId observado = obsEntry.getKey();
-                for (Map.Entry<AgenteId, Cuentas> repEntry : obsEntry.getValue().entrySet()) {
-                    AgenteId observador = repEntry.getKey();
-                    Cuentas c = repEntry.getValue();
-                    long reales = fofoRes.interaccionesReales(observador, observado);
-                    assertThat(
-                            "max(buenas, malas) <= reales under FOFOQUEIRO",
-                            Math.max(c.buenas(), c.malas()),
-                            lessThanOrEqualTo(reales));
-                    assertThat(
-                            "buenas + malas <= 2 * reales under FOFOQUEIRO",
-                            c.buenas() + c.malas(),
-                            lessThanOrEqualTo(2L * reales));
-                    if (observador.equals(a.id())) {
-                        assertThat(
-                                "Own authored slot always obeys strict conservation",
-                                c.buenas() + c.malas(),
-                                lessThanOrEqualTo(reales));
+                        // Authorship invariant holds unconditionally even with pctFofoqueiro > 0.
+                        Cuentas autorOriginal =
+                                agentes.get(observador.id()).tabla().directa(observado);
+                        assertNotNull(
+                                "Every replicated entry must exist in its author's own table",
+                                autorOriginal);
+                        assertThat(c.buenas(), lessThanOrEqualTo(autorOriginal.buenas()));
+                        assertThat(c.malas(), lessThanOrEqualTo(autorOriginal.malas()));
+                        assertThat(c.ultimaRonda(), lessThanOrEqualTo(autorOriginal.ultimaRonda()));
                     }
                 }
             }
@@ -277,12 +268,31 @@ public class TrustNetworkTests {
         double confDecaidaLeve = Confianza.evaluar(tabla, objetivo, 55L, 0.05, 0.5);
         double confDecaidaFuerte = Confianza.evaluar(tabla, objetivo, 55L, 0.25, 0.5);
 
-        // Read-time distortion etaLectura is stateless and reproducible for identical inputs.
+        // Read-time distortion etaLectura is stateless and reproducible for identical inputs,
+        // and uses independent perturbations for g and m so indirect trust genuinely changes value.
         double confDist1 = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.30, 0.5, 4242L);
         double confDist2 = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.30, 0.5, 4242L);
         double confSinDist = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.0, 0.5, 4242L);
         assertEquals("Stateless hash-based etaLectura must be deterministic", confDist1, confDist2, 0.0);
         assertNotEquals("etaLectura > 0 should perturb indirect aggregation", confSinDist, confDist1, 1e-12);
+
+        // Defect 5 check: even on a perfectly balanced indirect-only report (g == m), independent
+        // ug and um perturb g and m asymmetrically, shifting trust away from 0.5 without mutating tabla.
+        TablaReputacion tablaBalanceada = new TablaReputacion(yo);
+        tablaBalanceada.fusionar(Map.of(objetivo, Map.of(reportero, new Cuentas(5L, 5L, 5L))));
+        Map<AgenteId, Map<AgenteId, Cuentas>> antesBal = tablaBalanceada.snapshot();
+        double balSinDist = Confianza.evaluar(tablaBalanceada, objetivo, 5L, 0.0, 1.0, 0.0, 0.5, 4242L);
+        double balConDist = Confianza.evaluar(tablaBalanceada, objetivo, 5L, 0.0, 1.0, 0.30, 0.5, 4242L);
+        assertEquals("Balanced report with etaLectura=0 evaluates to 0.5", 0.5, balSinDist, 1e-12);
+        assertNotEquals(
+                "Independent g/m perturbations must shift balanced indirect trust away from 0.5",
+                balSinDist,
+                balConDist,
+                1e-9);
+        assertEquals(
+                "Reading distorted trust must never mutate balanced tabla",
+                antesBal,
+                tablaBalanceada.snapshot());
 
         // etaLectura must NOT affect direct-only evaluation (alpha == 0).
         double dirSinDist = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.0, 0.0, 0.5, 4242L);
@@ -482,20 +492,32 @@ public class TrustNetworkTests {
     }
 
     /**
-     * Test 5 (Fofoqueiro): presence of a FOFOQUEIRO reduces aggregate trust toward cooperative
-     * SANTO nodes compared to the control run, while never corrupting its own direct observation.
+     * Test 5 / Defect 4d (Signed slander + unknown-reporter weight defense):
+     * <ol>
+     *   <li>With {@code alpha > 0} and {@code pesoDesconocido = 1.0}, signed self-authored slander
+     *       from {@code FOFOQUEIRO}s reduces aggregate trust toward {@code SANTO} nodes compared
+     *       to the control run.
+     *   <li>With the exact same parameters except {@code pesoDesconocido = 0.0} (ignore unknown
+     *       reporters), that trust drop is significantly smaller.
+     * </ol>
      */
     @Test
-    public void fofoqueiroReducesAggregateTrustTowardSantoWithoutCorruptingOwnObservation() {
+    public void fofoqueiroSignedSlanderReducesSantoTrustAndUnknownReporterWeightMitigatesIt() {
         int numSeeds = 15;
-        RedConfianzaConfig controlCfg =
-                RedConfianzaConfig.defaults(2, 0.0, 0.0, 1.0, 0.10, 0.0, 1.0)
+        RedConfianzaConfig controlPeso1 =
+                RedConfianzaConfig.defaults(2, 0.0, 0.0, 1.0, 0.10, 0.0, 1.0, 1.0)
                         .withPctSanto(0.20)
                         .withDimensiones(60, 8, 120, 10);
-        RedConfianzaConfig fofoCfg = controlCfg.withPctFofoqueiro(0.15);
+        RedConfianzaConfig fofoPeso1 = controlPeso1.withPctFofoqueiro(0.15);
 
-        double sumTrustControl = 0.0;
-        double sumTrustFofo = 0.0;
+        RedConfianzaConfig controlPeso0 = controlPeso1.withPesoDesconocido(0.0);
+        RedConfianzaConfig fofoPeso0 = fofoPeso1.withPesoDesconocido(0.0);
+
+        double sumTrustControlPeso1 = 0.0;
+        double sumTrustFofoPeso1 = 0.0;
+        double sumTrustControlPeso0 = 0.0;
+        double sumTrustFofoPeso0 = 0.0;
+        int totalSantos = 0;
 
         for (int s = 0; s < numSeeds; s++) {
             long seed = 5000L + s;
@@ -504,61 +526,72 @@ public class TrustNetworkTests {
             long seedPop = master.nextLong();
             long seedSim = master.nextLong();
 
-            Red red = Red.generar(controlCfg.n(), controlCfg.k(), controlCfg.pRewire(), seedRed);
+            Red red =
+                    Red.generar(
+                            controlPeso1.n(), controlPeso1.k(), controlPeso1.pRewire(), seedRed);
 
-            AgenteEstado[] popControl =
-                    MotorRedConfianza.construirPoblacion(controlCfg, red, seedPop);
-            AgenteEstado[] popFofo = clonarConFofoqueiros(popControl, fofoCfg);
+            AgenteEstado[] popControl1 =
+                    MotorRedConfianza.construirPoblacion(controlPeso1, red, seedPop);
+            AgenteEstado[] popFofo1 = clonarConFofoqueiros(popControl1, fofoPeso1);
+            AgenteEstado[] popControl0 =
+                    MotorRedConfianza.construirPoblacion(controlPeso0, red, seedPop);
+            AgenteEstado[] popFofo0 = clonarConFofoqueiros(popControl0, fofoPeso0);
 
             List<AgenteId> santos = new ArrayList<>();
-            for (AgenteEstado a : popControl) {
+            for (AgenteEstado a : popControl1) {
                 if (a.tipo() == ParticipantType.SANTO) {
                     santos.add(a.id());
                 }
             }
             assertFalse("Must have SANTO nodes in test population", santos.isEmpty());
 
-            int idx = 0;
-            for (AgenteEstado a : popFofo) {
-                if (a.tipo() == ParticipantType.FOFOQUEIRO) {
-                    a.fijarObjetivoFofoqueiro(santos.get(idx % santos.size()));
-                    idx++;
-                }
-            }
+            MotorRedConfianza.ResultadoEjecucion resControl1 =
+                    MotorRedConfianza.ejecutarConEstado(
+                            controlPeso1, seed, red, popControl1, seedSim);
+            MotorRedConfianza.ResultadoEjecucion resFofo1 =
+                    MotorRedConfianza.ejecutarConEstado(fofoPeso1, seed, red, popFofo1, seedSim);
 
-            MotorRedConfianza.ResultadoEjecucion resControl =
-                    MotorRedConfianza.ejecutarConEstado(controlCfg, seed, red, popControl, seedSim);
-            MotorRedConfianza.ResultadoEjecucion resFofo =
-                    MotorRedConfianza.ejecutarConEstado(fofoCfg, seed, red, popFofo, seedSim);
+            MotorRedConfianza.ResultadoEjecucion resControl0 =
+                    MotorRedConfianza.ejecutarConEstado(
+                            controlPeso0, seed, red, popControl0, seedSim);
+            MotorRedConfianza.ResultadoEjecucion resFofo0 =
+                    MotorRedConfianza.ejecutarConEstado(fofoPeso0, seed, red, popFofo0, seedSim);
 
             for (AgenteId santo : santos) {
-                sumTrustControl += resControl.confianzaMediaHacia(santo);
-                sumTrustFofo += resFofo.confianzaMediaHacia(santo);
-            }
-
-            for (AgenteEstado a : resFofo.agentes()) {
-                if (a.tipo() == ParticipantType.FOFOQUEIRO) {
-                    for (AgenteId santo : santos) {
-                        Cuentas directa = a.tabla().directa(santo);
-                        if (directa != null) {
-                            assertEquals(
-                                    "FOFOQUEIRO must never corrupt its own direct observation",
-                                    0L,
-                                    directa.malas());
-                        }
-                    }
-                }
+                sumTrustControlPeso1 += resControl1.confianzaMediaHacia(santo);
+                sumTrustFofoPeso1 += resFofo1.confianzaMediaHacia(santo);
+                sumTrustControlPeso0 += resControl0.confianzaMediaHacia(santo);
+                sumTrustFofoPeso0 += resFofo0.confianzaMediaHacia(santo);
+                totalSantos++;
             }
         }
 
+        double meanControlPeso1 = sumTrustControlPeso1 / totalSantos;
+        double meanFofoPeso1 = sumTrustFofoPeso1 / totalSantos;
+        double dropPeso1 = meanControlPeso1 - meanFofoPeso1;
+
+        double meanControlPeso0 = sumTrustControlPeso0 / totalSantos;
+        double meanFofoPeso0 = sumTrustFofoPeso0 / totalSantos;
+        double dropPeso0 = meanControlPeso0 - meanFofoPeso0;
+
         assertThat(
-                "Aggregate trust toward SANTOs must be lower with FOFOQUEIRO present ("
-                        + sumTrustFofo
-                        + " vs control "
-                        + sumTrustControl
-                        + ")",
-                sumTrustFofo,
-                lessThan(sumTrustControl - 0.5));
+                String.format(
+                        "With pesoDesconocido=1.0, FOFOQUEIRO slander must reduce aggregate trust toward SANTOs (control=%.4f, fofo=%.4f, drop=%.4f)",
+                        meanControlPeso1, meanFofoPeso1, dropPeso1),
+                dropPeso1,
+                greaterThan(0.03));
+
+        assertThat(
+                String.format(
+                        "With pesoDesconocido=0.0, trust drop (%.4f; control=%.4f, fofo=%.4f) must be significantly smaller than with pesoDesconocido=1.0 (%.4f; control=%.4f, fofo=%.4f)",
+                        dropPeso0,
+                        meanControlPeso0,
+                        meanFofoPeso0,
+                        dropPeso1,
+                        meanControlPeso1,
+                        meanFofoPeso1),
+                dropPeso0,
+                lessThan(dropPeso1 * 0.5));
     }
 
     /** Test 6 (Reproducibility): same seed produces byte-for-byte identical CSV. */
@@ -647,6 +680,10 @@ public class TrustNetworkTests {
                     "Interacciones row " + i,
                     syncRes.interaccionesReales()[i],
                     actorRes.interaccionesReales()[i]);
+            assertArrayEquals(
+                    "Difamaciones row " + i,
+                    syncRes.difamacionesEmitidas()[i],
+                    actorRes.difamacionesEmitidas()[i]);
             assertEquals(
                     "Payoff for agent " + i,
                     syncRes.agentes().get(i).payoffAcumulado(),

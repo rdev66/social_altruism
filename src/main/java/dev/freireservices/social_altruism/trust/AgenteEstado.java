@@ -27,7 +27,6 @@ public final class AgenteEstado {
     private final Map<AgenteId, Long> represaliasDe = new HashMap<>();
     private final Set<AgenteId> tanteados = new HashSet<>();
 
-    private AgenteId objetivoFofoqueiro;
     private double payoffAcumulado;
 
     public AgenteEstado(
@@ -236,56 +235,11 @@ public final class AgenteEstado {
     }
 
     /**
-     * Prepares an outgoing gossip fragment. For {@link ParticipantType#FOFOQUEIRO}, selects a
-     * target with positive reputation and swaps {@code buenas <-> malas} only in the transmitted
-     * fragment (never mutating {@link #tabla()}).
+     * Prepares an immutable outgoing gossip fragment faithfully copying this agent's reputation
+     * table (subject only to {@code etaOmision} report omission).
      */
     public Map<AgenteId, Map<AgenteId, Cuentas>> prepararFragmentoGossip(
             RedConfianzaConfig config, RandomGenerator rng) {
-        AgenteId objetivo = null;
-        if (tipo == ParticipantType.FOFOQUEIRO) {
-            objetivo = seleccionarObjetivoFofoca(rng);
-        }
-        return tabla.prepararFragmento(config.tamanoFragmento(), config.etaOmision(), objetivo, rng);
-    }
-
-    /** Optional hook to pin a {@code FOFOQUEIRO}'s smear target deterministically (e.g. in tests). */
-    public void fijarObjetivoFofoqueiro(AgenteId objetivo) {
-        this.objetivoFofoqueiro = objetivo;
-    }
-
-    public AgenteId objetivoFofoqueiroActual() {
-        return objetivoFofoqueiro;
-    }
-
-    private AgenteId seleccionarObjetivoFofoca(RandomGenerator rng) {
-        if (objetivoFofoqueiro != null && !tabla.reportesSobre(objetivoFofoqueiro).isEmpty()) {
-            return objetivoFofoqueiro;
-        }
-        List<AgenteId> positivos = new ArrayList<>();
-        List<AgenteId> conBuenas = new ArrayList<>();
-        for (AgenteId obs : tabla.observadosConocidos()) {
-            if (obs.equals(id)) {
-                continue;
-            }
-            long totalBuenas = 0L;
-            long totalMalas = 0L;
-            for (Cuentas c : tabla.reportesSobre(obs).values()) {
-                totalBuenas += c.buenas();
-                totalMalas += c.malas();
-            }
-            if (totalBuenas > totalMalas) {
-                positivos.add(obs);
-            }
-            if (totalBuenas > 0L) {
-                conBuenas.add(obs);
-            }
-        }
-        List<AgenteId> pool = !positivos.isEmpty() ? positivos : conBuenas;
-        if (pool.isEmpty()) {
-            return null;
-        }
-        objetivoFofoqueiro = pool.get(rng.nextInt(pool.size()));
-        return objetivoFofoqueiro;
+        return tabla.prepararFragmento(config.tamanoFragmento(), config.etaOmision(), rng);
     }
 }

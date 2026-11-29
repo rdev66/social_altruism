@@ -31,7 +31,8 @@ public final class RedConfianzaActorRunner {
             List<MotorRedConfianza.MetricaRonda> metricas,
             int rondaCeseExplotacion,
             int rondaCeseTanteo,
-            long[][] interaccionesReales) {}
+            long[][] interaccionesReales,
+            long[][] difamacionesEmitidas) {}
 
     private sealed interface GuardianMsg permits SpawnAll {}
 
@@ -91,6 +92,7 @@ public final class RedConfianzaActorRunner {
             int n = config.n();
             List<MotorRedConfianza.MetricaRonda> metricas = new ArrayList<>(config.rondas());
             long[][] interaccionesReales = new long[n][n];
+            long[][] difamacionesEmitidas = new long[n][n];
             int explotacionesAcum = 0;
 
             for (int r = 0; r < config.rondas(); r++) {
@@ -195,6 +197,27 @@ public final class RedConfianzaActorRunner {
                     }
                 }
 
+                // Phase 1c: signed slander by FOFOQUEIRO via actor messages.
+                for (int u = 0; u < n; u++) {
+                    if (!MotorRedConfianza.esActivo(u, r, config.t0())
+                            || estados[u].tipo() != ParticipantType.FOFOQUEIRO) {
+                        continue;
+                    }
+                    int[] activos =
+                            MotorRedConfianza.vecinosActivos(red.vecinos()[u], r, config.t0());
+                    if (activos.length == 0) {
+                        continue;
+                    }
+                    int objetivo = activos[rng.nextInt(activos.length)];
+                    final AgenteId idObjetivo = estados[objetivo].id();
+                    askAck(
+                            actores.get(u),
+                            replyTo -> new EmitirDifamacion(idObjetivo, rondaActual, replyTo),
+                            system,
+                            timeout);
+                    difamacionesEmitidas[u][objetivo]++;
+                }
+
                 // Phase 2: push-pull gossip via actor messages.
                 if (config.fanoutF() > 0) {
                     for (int u = 0; u < n; u++) {
@@ -293,7 +316,8 @@ public final class RedConfianzaActorRunner {
                     Collections.unmodifiableList(metricas),
                     rondaCeseExplotacion,
                     rondaCeseTanteo,
-                    interaccionesReales);
+                    interaccionesReales,
+                    difamacionesEmitidas);
         } finally {
             system.terminate();
         }

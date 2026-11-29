@@ -72,6 +72,13 @@ public final class AgenteRedActor {
                             return Behaviors.same();
                         })
                 .onMessage(
+                        EmitirDifamacion.class,
+                        msg -> {
+                            estado.tabla().registrarMala(msg.objetivo(), msg.ronda());
+                            msg.replyTo().tell(new Ack());
+                            return Behaviors.same();
+                        })
+                .onMessage(
                         PrepararFragmentoGossip.class,
                         msg -> {
                             Map<AgenteId, Map<AgenteId, Cuentas>> frag =

@@ -37,7 +37,8 @@ public final class MotorRedConfianza {
             List<MetricaRonda> metricas,
             int rondaCeseExplotacion,
             int rondaCeseTanteo,
-            long[][] interaccionesReales) {
+            long[][] interaccionesReales,
+            long[][] difamacionesEmitidas) {
 
         public int totalExplotacionesRecienLlegado() {
             return metricas.isEmpty()
@@ -68,6 +69,11 @@ public final class MotorRedConfianza {
         /** Actual number of completed direct interactions where {@code observador} acted as trustor toward {@code observado}. */
         public long interaccionesReales(AgenteId observador, AgenteId observado) {
             return interaccionesReales[observador.id()][observado.id()];
+        }
+
+        /** Number of fabricated bad reports emitted under {@code observador}'s own signature against {@code observado} without interaction. */
+        public long difamacionesEmitidas(AgenteId observador, AgenteId observado) {
+            return difamacionesEmitidas[observador.id()][observado.id()];
         }
 
         /** Mean trust toward {@code objetivo} across all other agents at the final round. */
@@ -112,6 +118,7 @@ public final class MotorRedConfianza {
         int n = config.n();
         List<MetricaRonda> metricas = new ArrayList<>(config.rondas());
         long[][] interaccionesReales = new long[n][n];
+        long[][] difamacionesEmitidas = new long[n][n];
         int explotacionesAcum = 0;
 
         for (int r = 0; r < config.rondas(); r++) {
@@ -187,6 +194,22 @@ public final class MotorRedConfianza {
                 }
             }
 
+            // Phase 1c: signed slander — each active FOFOQUEIRO fabricates at most one bad report
+            // per round under its own signature against an active neighbor without any interaction.
+            for (int u = 0; u < n; u++) {
+                if (!esActivo(u, r, config.t0())
+                        || agentes[u].tipo() != ParticipantType.FOFOQUEIRO) {
+                    continue;
+                }
+                int[] activos = vecinosActivos(red.vecinos()[u], r, config.t0());
+                if (activos.length == 0) {
+                    continue;
+                }
+                int objetivo = activos[rng.nextInt(activos.length)];
+                agentes[u].tabla().registrarMala(agentes[objetivo].id(), r);
+                difamacionesEmitidas[u][objetivo]++;
+            }
+
             // Phase 2: anti-entropy push-pull gossip with f neighbors.
             if (config.fanoutF() > 0) {
                 for (int u = 0; u < n; u++) {
@@ -235,7 +258,8 @@ public final class MotorRedConfianza {
                 Collections.unmodifiableList(metricas),
                 rondaCeseExplotacion,
                 rondaCeseTanteo,
-                interaccionesReales);
+                interaccionesReales,
+                difamacionesEmitidas);
     }
 
     /**

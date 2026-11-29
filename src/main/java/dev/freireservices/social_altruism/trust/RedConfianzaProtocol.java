@@ -48,6 +48,9 @@ public final class RedConfianzaProtocol {
             ActorRef<Ack> replyTo)
             implements AgenteMensaje {}
 
+    public record EmitirDifamacion(AgenteId objetivo, long ronda, ActorRef<Ack> replyTo)
+            implements AgenteMensaje {}
+
     public record PrepararFragmentoGossip(
             java.util.SplittableRandom rng, ActorRef<FragmentoGossip> replyTo)
             implements AgenteMensaje {}

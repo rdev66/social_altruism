@@ -69,10 +69,10 @@ public final class Confianza {
      *
      * <p>{@code conf(yo -> x) = (g_dir + alpha * g_ind + 1) / (g_dir + m_dir + alpha * (g_ind +
      * m_ind) + 2)}, where each indirect report {@code (g_o, m_o)} is optionally perturbed on read
-     * by {@code (1 + u)} with {@code u ∈ [-etaLectura, +etaLectura]} derived deterministically from
-     * {@code (propietario, observador, objetivo, rondaActual, seedConfig)}, and weighted by direct
-     * trust in {@code observador} (or {@code pesoDesconocido} if {@code tabla.directa(observador)
-     * == null}).
+     * by independent multiplicative factors {@code (1 + ug)} and {@code (1 + um)} with {@code ug,
+     * um ∈ [-etaLectura, +etaLectura]} derived deterministically from {@code (propietario,
+     * observador, objetivo, rondaActual, seedConfig)}, and weighted by direct trust in {@code
+     * observador} (or {@code pesoDesconocido} if {@code tabla.directa(observador) == null}).
      */
     public static double evaluar(
             TablaReputacion tabla,
@@ -130,10 +130,11 @@ public final class Confianza {
             if (etaLectura > 0.0) {
                 long hash =
                         hashLectura(yo.id(), observador.id(), objetivo.id(), rondaActual, seedConfig);
-                double u = (new SplittableRandom(hash).nextDouble() * 2.0 - 1.0) * etaLectura;
-                double factor = 1.0 + u;
-                gRep *= factor;
-                mRep *= factor;
+                SplittableRandom r = new SplittableRandom(hash);
+                double ug = (r.nextDouble() * 2.0 - 1.0) * etaLectura;
+                double um = (r.nextDouble() * 2.0 - 1.0) * etaLectura;
+                gRep *= (1.0 + ug);
+                mRep *= (1.0 + um);
             }
             gInd += pesoReportero * gRep;
             mInd += pesoReportero * mRep;
