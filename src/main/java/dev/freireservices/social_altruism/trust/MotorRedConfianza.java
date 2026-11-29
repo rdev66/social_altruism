@@ -23,6 +23,8 @@ public final class MotorRedConfianza {
             int ronda,
             int explotadoEnRonda,
             int vecesExplotadoAcumulado,
+            int propuestasTanteoRecibidas,
+            int rechazosPropios,
             double confianzaMediaRecibida,
             double payoffAcumulado) {}
 
@@ -33,7 +35,9 @@ public final class MotorRedConfianza {
             Red red,
             List<AgenteEstado> agentes,
             List<MetricaRonda> metricas,
-            int rondaCese) {
+            int rondaCeseExplotacion,
+            int rondaCeseTanteo,
+            long[][] interaccionesReales) {
 
         public int totalExplotacionesRecienLlegado() {
             return metricas.isEmpty()
@@ -41,8 +45,29 @@ public final class MotorRedConfianza {
                     : metricas.get(metricas.size() - 1).vecesExplotadoAcumulado();
         }
 
+        public int totalPropuestasTanteoRecibidas() {
+            int sum = 0;
+            for (MetricaRonda m : metricas) {
+                sum += m.propuestasTanteoRecibidas();
+            }
+            return sum;
+        }
+
+        public int totalRechazosPropios() {
+            int sum = 0;
+            for (MetricaRonda m : metricas) {
+                sum += m.rechazosPropios();
+            }
+            return sum;
+        }
+
         public double payoffFinalRecienLlegado() {
             return agentes.get(RECIEN_LLEGADO_ID.id()).payoffAcumulado();
+        }
+
+        /** Actual number of completed direct interactions where {@code observador} acted as trustor toward {@code observado}. */
+        public long interaccionesReales(AgenteId observador, AgenteId observado) {
+            return interaccionesReales[observador.id()][observado.id()];
         }
 
         /** Mean trust toward {@code objetivo} across all other agents at the final round. */
@@ -54,7 +79,7 @@ public final class MotorRedConfianza {
                 if (a.id().equals(objetivo)) {
                     continue;
                 }
-                suma += a.evaluarConfianza(objetivo, ultimaRonda, config);
+                suma += a.evaluarConfianza(objetivo, ultimaRonda, config, seed);
                 count++;
             }
             return count == 0 ? 0.5 : suma / count;
@@ -86,12 +111,15 @@ public final class MotorRedConfianza {
         SplittableRandom rng = new SplittableRandom(seedSimulacion);
         int n = config.n();
         List<MetricaRonda> metricas = new ArrayList<>(config.rondas());
+        long[][] interaccionesReales = new long[n][n];
         int explotacionesAcum = 0;
 
         for (int r = 0; r < config.rondas(); r++) {
             int explotadoRonda = 0;
+            int propuestasTanteoRonda = 0;
+            int rechazosPropiosRonda = 0;
 
-            // Phase 1: pairwise trust game (each active agent initiates one interaction as trustor).
+            // Phase 1a: pairwise trust game (each active agent initiates one interaction as trustor).
             for (int u = 0; u < n; u++) {
                 if (!esActivo(u, r, config.t0())) {
                     continue;
@@ -104,29 +132,58 @@ public final class MotorRedConfianza {
                 AgenteEstado trustor = agentes[u];
                 AgenteEstado trustee = agentes[v];
 
-                boolean coopera = trustor.decideCooperarComoTrustor(trustee.id(), r, config);
+                boolean bloqueado = trustor.estaBloqueado(trustee.id(), r);
+                boolean coopera =
+                        !bloqueado
+                                && trustor.decideCooperarComoTrustor(
+                                        trustee.id(), r, config, seed);
                 if (!coopera) {
+                    if (!bloqueado && u == RECIEN_LLEGADO_ID.id()) {
+                        rechazosPropiosRonda++;
+                    }
                     continue;
                 }
 
-                boolean honra = trustee.decideHonrarComoTrustee(trustor.id(), config);
-                if (honra) {
-                    trustor.sumarPayoff(config.gananciaCooperacionTrustor());
-                    trustee.sumarPayoff(config.gananciaCooperacionTrustee());
-                    trustor.procesarResultadoComoTrustor(
-                            trustee.id(), true, r, config.rondasBloqueoR(), rng);
-                } else {
-                    trustor.sumarPayoff(config.perdidaExplotacionTrustor());
-                    trustee.sumarPayoff(config.gananciaExplotacionTrustee());
-                    if (u == RECIEN_LLEGADO_ID.id()) {
-                        explotadoRonda++;
+                if (resolverTrato(trustor, trustee, r, config, rng, interaccionesReales)
+                        && u == RECIEN_LLEGADO_ID.id()) {
+                    explotadoRonda++;
+                }
+            }
+
+            // Phase 1b: active probing — each active TANTEADOR makes at most one proposal per round
+            // to an active neighbor with firmezaEstimada < theta (prioritizing unprobed neighbors).
+            for (int t = 0; t < n; t++) {
+                if (!esActivo(t, r, config.t0())
+                        || agentes[t].tipo() != ParticipantType.TANTEADOR) {
+                    continue;
+                }
+                int[] activos = vecinosActivos(red.vecinos()[t], r, config.t0());
+                AgenteEstado tanteador = agentes[t];
+                AgenteId objetivo = tanteador.seleccionarObjetivoTanteo(activos, config, rng);
+                if (objetivo == null) {
+                    continue;
+                }
+                int u = objetivo.id();
+                if (u == RECIEN_LLEGADO_ID.id()) {
+                    propuestasTanteoRonda++;
+                }
+
+                AgenteEstado target = agentes[u];
+                boolean bloqueado = target.estaBloqueado(tanteador.id(), r);
+                boolean coopera =
+                        !bloqueado
+                                && target.decideCooperarComoTrustor(
+                                        tanteador.id(), r, config, seed);
+                if (!coopera) {
+                    if (!bloqueado && u == RECIEN_LLEGADO_ID.id()) {
+                        rechazosPropiosRonda++;
                     }
-                    boolean retaliated =
-                            trustor.procesarResultadoComoTrustor(
-                                    trustee.id(), false, r, config.rondasBloqueoR(), rng);
-                    if (trustee.tipo() == ParticipantType.TANTEADOR) {
-                        trustee.registrarResultadoDefeccion(trustor.id(), retaliated);
-                    }
+                    continue;
+                }
+
+                if (resolverTrato(target, tanteador, r, config, rng, interaccionesReales)
+                        && u == RECIEN_LLEGADO_ID.id()) {
+                    explotadoRonda++;
                 }
             }
 
@@ -150,19 +207,67 @@ public final class MotorRedConfianza {
 
             // Phase 3: newcomer metrics for round r.
             explotacionesAcum += explotadoRonda;
-            double confMedia = calcularConfianzaMediaRecibida(agentes, RECIEN_LLEGADO_ID, r, config);
+            double confMedia =
+                    calcularConfianzaMediaRecibida(agentes, RECIEN_LLEGADO_ID, r, config, seed);
             double payoff = agentes[RECIEN_LLEGADO_ID.id()].payoffAcumulado();
-            metricas.add(new MetricaRonda(r, explotadoRonda, explotacionesAcum, confMedia, payoff));
+            metricas.add(
+                    new MetricaRonda(
+                            r,
+                            explotadoRonda,
+                            explotacionesAcum,
+                            propuestasTanteoRonda,
+                            rechazosPropiosRonda,
+                            confMedia,
+                            payoff));
         }
 
-        int rondaCese = calcularRondaCese(metricas, config.t0(), config.ventanaCeseW(), config.rondas());
+        int rondaCeseExplotacion =
+                calcularRondaCeseExplotacion(
+                        metricas, config.t0(), config.ventanaCeseW(), config.rondas());
+        int rondaCeseTanteo =
+                calcularRondaCeseTanteo(
+                        metricas, config.t0(), config.ventanaCeseW(), config.rondas());
         return new ResultadoEjecucion(
                 config,
                 seed,
                 red,
                 Collections.unmodifiableList(List.of(agentes)),
                 Collections.unmodifiableList(metricas),
-                rondaCese);
+                rondaCeseExplotacion,
+                rondaCeseTanteo,
+                interaccionesReales);
+    }
+
+    /**
+     * Resolves an accepted deal between {@code trustor} and {@code trustee}.
+     *
+     * @return {@code true} iff the trustee defected (exploited the trustor)
+     */
+    private static boolean resolverTrato(
+            AgenteEstado trustor,
+            AgenteEstado trustee,
+            int ronda,
+            RedConfianzaConfig config,
+            RandomGenerator rng,
+            long[][] interaccionesReales) {
+        interaccionesReales[trustor.id().id()][trustee.id().id()]++;
+        boolean honra = trustee.decideHonrarComoTrustee(trustor.id(), config);
+        if (honra) {
+            trustor.sumarPayoff(config.gananciaCooperacionTrustor());
+            trustee.sumarPayoff(config.gananciaCooperacionTrustee());
+            trustor.procesarResultadoComoTrustor(
+                    trustee.id(), true, ronda, config.rondasBloqueoR(), rng);
+            return false;
+        }
+        trustor.sumarPayoff(config.perdidaExplotacionTrustor());
+        trustee.sumarPayoff(config.gananciaExplotacionTrustee());
+        boolean retaliated =
+                trustor.procesarResultadoComoTrustor(
+                        trustee.id(), false, ronda, config.rondasBloqueoR(), rng);
+        if (trustee.tipo() == ParticipantType.TANTEADOR) {
+            trustee.registrarResultadoDefeccion(trustor.id(), retaliated);
+        }
+        return true;
     }
 
     /** Deterministically builds the agent population for {@code red} given {@code config}. */
@@ -323,14 +428,18 @@ public final class MotorRedConfianza {
     }
 
     static double calcularConfianzaMediaRecibida(
-            AgenteEstado[] agentes, AgenteId objetivo, int ronda, RedConfianzaConfig config) {
+            AgenteEstado[] agentes,
+            AgenteId objetivo,
+            int ronda,
+            RedConfianzaConfig config,
+            long seedConfig) {
         double suma = 0.0;
         int count = 0;
         for (int u = 0; u < agentes.length; u++) {
             if (u == objetivo.id() || !esActivo(u, ronda, config.t0())) {
                 continue;
             }
-            suma += agentes[u].evaluarConfianza(objetivo, ronda, config);
+            suma += agentes[u].evaluarConfianza(objetivo, ronda, config, seedConfig);
             count++;
         }
         return count == 0 ? 0.5 : suma / count;
@@ -340,11 +449,31 @@ public final class MotorRedConfianza {
      * First round {@code r >= t0} starting {@code W} consecutive exploitation-free rounds, or
      * right-censored at {@code totalRondas} if no such window occurs before simulation end.
      */
-    public static int calcularRondaCese(
+    public static int calcularRondaCeseExplotacion(
             List<MetricaRonda> metricas, int t0, int ventanaW, int totalRondas) {
         int consecutivas = 0;
         for (int r = t0; r < metricas.size(); r++) {
             if (metricas.get(r).explotadoEnRonda() == 0) {
+                consecutivas++;
+                if (consecutivas >= ventanaW) {
+                    return r - ventanaW + 1;
+                }
+            } else {
+                consecutivas = 0;
+            }
+        }
+        return totalRondas;
+    }
+
+    /**
+     * First round {@code r >= t0} starting {@code W} consecutive rounds with zero probing
+     * proposals received by the newcomer, or right-censored at {@code totalRondas}.
+     */
+    public static int calcularRondaCeseTanteo(
+            List<MetricaRonda> metricas, int t0, int ventanaW, int totalRondas) {
+        int consecutivas = 0;
+        for (int r = t0; r < metricas.size(); r++) {
+            if (metricas.get(r).propuestasTanteoRecibidas() == 0) {
                 consecutivas++;
                 if (consecutivas >= ventanaW) {
                     return r - ventanaW + 1;

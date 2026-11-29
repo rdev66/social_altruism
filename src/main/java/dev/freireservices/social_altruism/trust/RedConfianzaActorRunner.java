@@ -1,5 +1,6 @@
 package dev.freireservices.social_altruism.trust;
 
+import dev.freireservices.social_altruism.chat.participant.ParticipantType;
 import dev.freireservices.social_altruism.trust.RedConfianzaProtocol.*;
 import org.apache.pekko.actor.typed.ActorRef;
 import org.apache.pekko.actor.typed.ActorSystem;
@@ -28,12 +29,15 @@ public final class RedConfianzaActorRunner {
             Red red,
             List<EstadoCapturado> estadosFinales,
             List<MotorRedConfianza.MetricaRonda> metricas,
-            int rondaCese) {}
+            int rondaCeseExplotacion,
+            int rondaCeseTanteo,
+            long[][] interaccionesReales) {}
 
     private sealed interface GuardianMsg permits SpawnAll {}
 
     private record SpawnAll(
             RedConfianzaConfig config,
+            long seedConfig,
             AgenteEstado[] agentes,
             ActorRef<List<ActorRef<AgenteMensaje>>> replyTo)
             implements GuardianMsg {}
@@ -51,7 +55,9 @@ public final class RedConfianzaActorRunner {
                                                 refs.add(
                                                         ctx.spawn(
                                                                 AgenteRedActor.create(
-                                                                        estado, msg.config()),
+                                                                        estado,
+                                                                        msg.config(),
+                                                                        msg.seedConfig()),
                                                                 "agente-" + estado.id().id()));
                                             }
                                             msg.replyTo().tell(refs);
@@ -71,24 +77,29 @@ public final class RedConfianzaActorRunner {
         AgenteEstado[] estados = MotorRedConfianza.construirPoblacion(config, red, seedPoblacion);
 
         ActorSystem<GuardianMsg> system =
-                ActorSystem.create(createGuardian(), "trust-network-" + seed + "-" + System.nanoTime());
+                ActorSystem.create(
+                        createGuardian(), "trust-network-" + seed + "-" + System.nanoTime());
         try {
             List<ActorRef<AgenteMensaje>> actores =
                     askSync(
                             system,
-                            replyTo -> new SpawnAll(config, estados, replyTo),
+                            replyTo -> new SpawnAll(config, seed, estados, replyTo),
                             system,
                             timeout);
 
             SplittableRandom rng = new SplittableRandom(seedSim);
             int n = config.n();
             List<MotorRedConfianza.MetricaRonda> metricas = new ArrayList<>(config.rondas());
+            long[][] interaccionesReales = new long[n][n];
             int explotacionesAcum = 0;
 
             for (int r = 0; r < config.rondas(); r++) {
                 int explotadoRonda = 0;
+                int propuestasTanteoRonda = 0;
+                int rechazosPropiosRonda = 0;
+                final int rondaActual = r;
 
-                // Phase 1: pairwise trust game via actor messages.
+                // Phase 1a: pairwise trust game via actor messages.
                 for (int u = 0; u < n; u++) {
                     if (!MotorRedConfianza.esActivo(u, r, config.t0())) {
                         continue;
@@ -99,7 +110,6 @@ public final class RedConfianzaActorRunner {
                         continue;
                     }
                     int v = activos[rng.nextInt(activos.length)];
-                    final int rondaActual = r;
                     final AgenteId idU = estados[u].id();
                     final AgenteId idV = estados[v].id();
 
@@ -110,70 +120,78 @@ public final class RedConfianzaActorRunner {
                                     system,
                                     timeout);
                     if (!decTrustor.coopera()) {
+                        if (!decTrustor.bloqueado()
+                                && u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
+                            rechazosPropiosRonda++;
+                        }
                         continue;
                     }
 
-                    DecisionTrustee decTrustee =
+                    if (resolverTratoActor(
+                                    u,
+                                    v,
+                                    rondaActual,
+                                    estados,
+                                    actores,
+                                    config,
+                                    rng,
+                                    interaccionesReales,
+                                    system,
+                                    timeout)
+                            && u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
+                        explotadoRonda++;
+                    }
+                }
+
+                // Phase 1b: active probing by TANTEADOR via actor messages.
+                for (int t = 0; t < n; t++) {
+                    if (!MotorRedConfianza.esActivo(t, r, config.t0())
+                            || estados[t].tipo() != ParticipantType.TANTEADOR) {
+                        continue;
+                    }
+                    int[] activos =
+                            MotorRedConfianza.vecinosActivos(red.vecinos()[t], r, config.t0());
+                    ObjetivoTanteo sel =
                             askSync(
-                                    actores.get(v),
-                                    replyTo -> new DecidirTrustee(idU, replyTo),
+                                    actores.get(t),
+                                    replyTo -> new SeleccionarObjetivoTanteo(activos, rng, replyTo),
                                     system,
                                     timeout);
-
-                    if (decTrustee.honra()) {
-                        askAck(
-                                actores.get(u),
-                                replyTo ->
-                                        new AplicarResultadoTrustor(
-                                                idV,
-                                                true,
-                                                false,
-                                                rondaActual,
-                                                config.gananciaCooperacionTrustor(),
-                                                replyTo),
-                                system,
-                                timeout);
-                        askAck(
-                                actores.get(v),
-                                replyTo ->
-                                        new AplicarResultadoTrustee(
-                                                idU,
-                                                false,
-                                                false,
-                                                config.gananciaCooperacionTrustee(),
-                                                replyTo),
-                                system,
-                                timeout);
-                    } else {
-                        if (u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
-                            explotadoRonda++;
+                    if (sel.objetivo() == null) {
+                        continue;
+                    }
+                    int u = sel.objetivo().id();
+                    if (u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
+                        propuestasTanteoRonda++;
+                    }
+                    final AgenteId idT = estados[t].id();
+                    DecisionTrustor decTrustor =
+                            askSync(
+                                    actores.get(u),
+                                    replyTo -> new DecidirTrustor(idT, rondaActual, replyTo),
+                                    system,
+                                    timeout);
+                    if (!decTrustor.coopera()) {
+                        if (!decTrustor.bloqueado()
+                                && u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
+                            rechazosPropiosRonda++;
                         }
-                        double firm = estados[u].firmeza();
-                        boolean retaliate =
-                                firm >= 1.0 || (firm > 0.0 && rng.nextDouble() < firm);
-                        askAck(
-                                actores.get(u),
-                                replyTo ->
-                                        new AplicarResultadoTrustor(
-                                                idV,
-                                                false,
-                                                retaliate,
-                                                rondaActual,
-                                                config.perdidaExplotacionTrustor(),
-                                                replyTo),
-                                system,
-                                timeout);
-                        askAck(
-                                actores.get(v),
-                                replyTo ->
-                                        new AplicarResultadoTrustee(
-                                                idU,
-                                                true,
-                                                retaliate,
-                                                config.gananciaExplotacionTrustee(),
-                                                replyTo),
-                                system,
-                                timeout);
+                        continue;
+                    }
+
+                    if (resolverTratoActor(
+                                    u,
+                                    t,
+                                    rondaActual,
+                                    estados,
+                                    actores,
+                                    config,
+                                    rng,
+                                    interaccionesReales,
+                                    system,
+                                    timeout)
+                            && u == MotorRedConfianza.RECIEN_LLEGADO_ID.id()) {
+                        explotadoRonda++;
                     }
                 }
 
@@ -219,7 +237,6 @@ public final class RedConfianzaActorRunner {
 
                 // Phase 3: round metrics for newcomer.
                 explotacionesAcum += explotadoRonda;
-                final int rondaActual = r;
                 double sumaConf = 0.0;
                 int count = 0;
                 for (int u = 0; u < n; u++) {
@@ -252,6 +269,8 @@ public final class RedConfianzaActorRunner {
                                 r,
                                 explotadoRonda,
                                 explotacionesAcum,
+                                propuestasTanteoRonda,
+                                rechazosPropiosRonda,
                                 confMedia,
                                 estadoNewcomer.payoffAcumulado()));
             }
@@ -260,8 +279,11 @@ public final class RedConfianzaActorRunner {
             for (int u = 0; u < n; u++) {
                 finales.add(askSync(actores.get(u), ConsultarEstado::new, system, timeout));
             }
-            int rondaCese =
-                    MotorRedConfianza.calcularRondaCese(
+            int rondaCeseExplotacion =
+                    MotorRedConfianza.calcularRondaCeseExplotacion(
+                            metricas, config.t0(), config.ventanaCeseW(), config.rondas());
+            int rondaCeseTanteo =
+                    MotorRedConfianza.calcularRondaCeseTanteo(
                             metricas, config.t0(), config.ventanaCeseW(), config.rondas());
             return new ResultadoActor(
                     config,
@@ -269,10 +291,86 @@ public final class RedConfianzaActorRunner {
                     red,
                     Collections.unmodifiableList(finales),
                     Collections.unmodifiableList(metricas),
-                    rondaCese);
+                    rondaCeseExplotacion,
+                    rondaCeseTanteo,
+                    interaccionesReales);
         } finally {
             system.terminate();
         }
+    }
+
+    private static boolean resolverTratoActor(
+            int u,
+            int v,
+            int rondaActual,
+            AgenteEstado[] estados,
+            List<ActorRef<AgenteMensaje>> actores,
+            RedConfianzaConfig config,
+            SplittableRandom rng,
+            long[][] interaccionesReales,
+            ActorSystem<?> system,
+            Duration timeout) {
+        interaccionesReales[u][v]++;
+        final AgenteId idU = estados[u].id();
+        final AgenteId idV = estados[v].id();
+        DecisionTrustee decTrustee =
+                askSync(
+                        actores.get(v),
+                        replyTo -> new DecidirTrustee(idU, replyTo),
+                        system,
+                        timeout);
+        if (decTrustee.honra()) {
+            askAck(
+                    actores.get(u),
+                    replyTo ->
+                            new AplicarResultadoTrustor(
+                                    idV,
+                                    true,
+                                    false,
+                                    rondaActual,
+                                    config.gananciaCooperacionTrustor(),
+                                    replyTo),
+                    system,
+                    timeout);
+            askAck(
+                    actores.get(v),
+                    replyTo ->
+                            new AplicarResultadoTrustee(
+                                    idU,
+                                    false,
+                                    false,
+                                    config.gananciaCooperacionTrustee(),
+                                    replyTo),
+                    system,
+                    timeout);
+            return false;
+        }
+        double firm = estados[u].firmeza();
+        boolean retaliate = firm >= 1.0 || (firm > 0.0 && rng.nextDouble() < firm);
+        askAck(
+                actores.get(u),
+                replyTo ->
+                        new AplicarResultadoTrustor(
+                                idV,
+                                false,
+                                retaliate,
+                                rondaActual,
+                                config.perdidaExplotacionTrustor(),
+                                replyTo),
+                system,
+                timeout);
+        askAck(
+                actores.get(v),
+                replyTo ->
+                        new AplicarResultadoTrustee(
+                                idU,
+                                true,
+                                retaliate,
+                                config.gananciaExplotacionTrustee(),
+                                replyTo),
+                system,
+                timeout);
+        return true;
     }
 
     private static <Req> void askAck(

@@ -24,19 +24,23 @@ public final class ExperimentoRecienLlegado {
 
     public static final int DEFAULT_SEEDS_PER_CELL = 30;
     public static final int[] DEFAULT_F = {0, 1, 2, 4};
-    public static final double[] DEFAULT_ETA = {0.0, 0.05, 0.10, 0.20};
-    public static final double[] DEFAULT_FIRMEZA = {0.0, 0.5, 1.0};
-    public static final double[] DEFAULT_PCT_TANTEADOR = {0.1, 0.3, 0.5};
+    public static final double[] DEFAULT_ETA_OMISION = {0.0, 0.10, 0.30};
+    public static final double[] DEFAULT_ETA_LECTURA = {0.0, 0.10, 0.30};
+    public static final double[] DEFAULT_FIRMEZA = {0.0, 0.50, 1.00};
+    public static final double[] DEFAULT_PCT_TANTEADOR = {0.10, 0.30, 0.50};
     public static final double[] DEFAULT_PCT_FOFOQUEIRO = {0.0, 0.05, 0.15};
-    public static final double[] DEFAULT_ALPHA = {0.0, 0.5, 1.0};
+    public static final double[] DEFAULT_ALPHA = {0.0, 0.50, 1.00};
+    public static final double[] DEFAULT_PESO_DESCONOCIDO = {0.0, 0.50, 1.00};
 
     private static final DateTimeFormatter TS_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss").withZone(ZoneOffset.UTC);
 
     public static final String CSV_HEADER =
-            "f,eta,firmeza,pct_tanteador,pct_fofoqueiro,alpha,seed,ronda,"
-                    + "explotado_ronda,veces_explotado_acum,confianza_media_recibida,"
-                    + "payoff_acumulado,ronda_cese";
+            "f,eta_omision,eta_lectura,firmeza,pct_tanteador,pct_fofoqueiro,alpha,peso_desconocido,"
+                    + "seed,ronda,explotado_ronda,veces_explotado_acum,"
+                    + "propuestas_tanteo_recibidas,rechazos_propios,"
+                    + "confianza_media_recibida,payoff_acumulado,"
+                    + "ronda_cese_explotacion,ronda_cese_tanteo";
 
     private ExperimentoRecienLlegado() {}
 
@@ -49,11 +53,13 @@ public final class ExperimentoRecienLlegado {
             int t0,
             int ventanaCeseW,
             int[] fs,
-            double[] etas,
+            double[] etaOmisiones,
+            double[] etaLecturas,
             double[] firmezas,
             double[] pctTanteadores,
             double[] pctFofoqueiros,
             double[] alphas,
+            double[] pesosDesconocido,
             long[] seeds) {
 
         public static SweepSpec fullGrid() {
@@ -65,11 +71,13 @@ public final class ExperimentoRecienLlegado {
                     RedConfianzaConfig.DEFAULT_T0,
                     RedConfianzaConfig.DEFAULT_VENTANA_W,
                     DEFAULT_F,
-                    DEFAULT_ETA,
+                    DEFAULT_ETA_OMISION,
+                    DEFAULT_ETA_LECTURA,
                     DEFAULT_FIRMEZA,
                     DEFAULT_PCT_TANTEADOR,
                     DEFAULT_PCT_FOFOQUEIRO,
                     DEFAULT_ALPHA,
+                    DEFAULT_PESO_DESCONOCIDO,
                     secuenciaSemillas(DEFAULT_SEEDS_PER_CELL));
         }
 
@@ -83,51 +91,66 @@ public final class ExperimentoRecienLlegado {
                     Math.min(RedConfianzaConfig.DEFAULT_T0, Math.max(0, rondas / 10)),
                     RedConfianzaConfig.DEFAULT_VENTANA_W,
                     new int[] {0, 2},
-                    new double[] {0.0, 0.10},
+                    new double[] {0.0, 0.30},
+                    new double[] {0.0, 0.30},
                     new double[] {0.0, 1.0},
-                    new double[] {0.3},
-                    new double[] {0.0, 0.15},
-                    new double[] {0.5},
+                    new double[] {0.30},
+                    new double[] {0.0},
+                    new double[] {0.50},
+                    new double[] {0.0, 0.50},
                     secuenciaSemillas(numSeeds));
         }
 
         public List<RedConfianzaConfig> celdas() {
             List<RedConfianzaConfig> list = new ArrayList<>();
             for (int f : fs) {
-                for (double eta : etas) {
-                    for (double firm : firmezas) {
-                        for (double tant : pctTanteadores) {
-                            for (double fofo : pctFofoqueiros) {
-                                for (double alpha : alphas) {
-                                    RedConfianzaConfig base =
-                                            RedConfianzaConfig.defaults(
-                                                    f, eta, firm, tant, fofo, alpha);
-                                    list.add(
-                                            new RedConfianzaConfig(
-                                                    n,
-                                                    k,
-                                                    pRewire,
-                                                    rondas,
-                                                    t0,
-                                                    ventanaCeseW,
-                                                    base.rondasBloqueoR(),
-                                                    f,
-                                                    eta,
-                                                    base.lambda(),
-                                                    alpha,
-                                                    firm,
-                                                    base.firmezaFondo(),
-                                                    base.umbralPropio(),
-                                                    base.theta(),
-                                                    base.priorFirmeza(),
-                                                    tant,
-                                                    fofo,
-                                                    base.pctPicaro(),
-                                                    base.pctSanto(),
-                                                    base.tamanoFragmento(),
-                                                    base.stake(),
-                                                    base.honestMultiplier(),
-                                                    base.picaroMultiplier()));
+                for (double etaOm : etaOmisiones) {
+                    for (double etaLec : etaLecturas) {
+                        for (double firm : firmezas) {
+                            for (double tant : pctTanteadores) {
+                                for (double fofo : pctFofoqueiros) {
+                                    for (double alpha : alphas) {
+                                        for (double pesoDesc : pesosDesconocido) {
+                                            RedConfianzaConfig base =
+                                                    RedConfianzaConfig.defaults(
+                                                            f,
+                                                            etaOm,
+                                                            etaLec,
+                                                            firm,
+                                                            tant,
+                                                            fofo,
+                                                            alpha,
+                                                            pesoDesc);
+                                            list.add(
+                                                    new RedConfianzaConfig(
+                                                            n,
+                                                            k,
+                                                            pRewire,
+                                                            rondas,
+                                                            t0,
+                                                            ventanaCeseW,
+                                                            base.rondasBloqueoR(),
+                                                            f,
+                                                            etaOm,
+                                                            etaLec,
+                                                            base.lambda(),
+                                                            alpha,
+                                                            pesoDesc,
+                                                            firm,
+                                                            base.firmezaFondo(),
+                                                            base.umbralPropio(),
+                                                            base.theta(),
+                                                            base.priorFirmeza(),
+                                                            tant,
+                                                            fofo,
+                                                            base.pctPicaro(),
+                                                            base.pctSanto(),
+                                                            base.tamanoFragmento(),
+                                                            base.stake(),
+                                                            base.honestMultiplier(),
+                                                            base.picaroMultiplier()));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -160,7 +183,13 @@ public final class ExperimentoRecienLlegado {
 
         List<RedConfianzaConfig> celdas = spec.celdas();
         long totalFilas = escribirCsv(csvPath, celdas, spec.seeds());
-        escribirJson(jsonPath, spec, celdas.size(), totalFilas, csvPath.getFileName().toString(), timestamp);
+        escribirJson(
+                jsonPath,
+                spec,
+                celdas.size(),
+                totalFilas,
+                csvPath.getFileName().toString(),
+                timestamp);
         return new ArtefactosSweep(csvPath, jsonPath, celdas.size(), totalFilas);
     }
 
@@ -193,26 +222,32 @@ public final class ExperimentoRecienLlegado {
                 String prefijo =
                         String.format(
                                 Locale.ROOT,
-                                "%d,%.2f,%.2f,%.2f,%.2f,%.2f,%d,",
+                                "%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,",
                                 c.fanoutF(),
-                                c.eta(),
+                                c.etaOmision(),
+                                c.etaLectura(),
                                 c.firmezaRecienLlegado(),
                                 c.pctTanteador(),
                                 c.pctFofoqueiro(),
                                 c.alpha(),
+                                c.pesoDesconocido(),
                                 res.seed());
-                int rondaCese = res.rondaCese();
+                int rondaCeseExp = res.rondaCeseExplotacion();
+                int rondaCeseTan = res.rondaCeseTanteo();
                 for (MotorRedConfianza.MetricaRonda m : res.metricas()) {
                     pw.print(prefijo);
                     pw.printf(
                             Locale.ROOT,
-                            "%d,%d,%d,%.6f,%.4f,%d\n",
+                            "%d,%d,%d,%d,%d,%.6f,%.4f,%d,%d\n",
                             m.ronda(),
                             m.explotadoEnRonda(),
                             m.vecesExplotadoAcumulado(),
+                            m.propuestasTanteoRecibidas(),
+                            m.rechazosPropios(),
                             m.confianzaMediaRecibida(),
                             m.payoffAcumulado(),
-                            rondaCese);
+                            rondaCeseExp,
+                            rondaCeseTan);
                     filas++;
                 }
             }
@@ -231,11 +266,13 @@ public final class ExperimentoRecienLlegado {
         RedConfianzaConfig ref =
                 RedConfianzaConfig.defaults(
                         spec.fs()[0],
-                        spec.etas()[0],
+                        spec.etaOmisiones()[0],
+                        spec.etaLecturas()[0],
                         spec.firmezas()[0],
                         spec.pctTanteadores()[0],
                         spec.pctFofoqueiros()[0],
-                        spec.alphas()[0]);
+                        spec.alphas()[0],
+                        spec.pesosDesconocido()[0]);
         String gitCommit = leerGit("rev-parse", "HEAD");
         String gitBranch = leerGit("rev-parse", "--abbrev-ref", "HEAD");
 
@@ -270,13 +307,25 @@ public final class ExperimentoRecienLlegado {
         sb.append("    \"honestMultiplier\": ").append(ref.honestMultiplier()).append(",\n");
         sb.append("    \"picaroMultiplier\": ").append(ref.picaroMultiplier()).append("\n");
         sb.append("  },\n");
+        sb.append("  \"metrics\": [\n");
+        sb.append("    \"explotado_ronda\",\n");
+        sb.append("    \"veces_explotado_acum\",\n");
+        sb.append("    \"propuestas_tanteo_recibidas\",\n");
+        sb.append("    \"rechazos_propios\",\n");
+        sb.append("    \"confianza_media_recibida\",\n");
+        sb.append("    \"payoff_acumulado\",\n");
+        sb.append("    \"ronda_cese_explotacion\",\n");
+        sb.append("    \"ronda_cese_tanteo\"\n");
+        sb.append("  ],\n");
         sb.append("  \"grid\": {\n");
         sb.append("    \"f\": ").append(intArrayJson(spec.fs())).append(",\n");
-        sb.append("    \"eta\": ").append(doubleArrayJson(spec.etas())).append(",\n");
+        sb.append("    \"etaOmision\": ").append(doubleArrayJson(spec.etaOmisiones())).append(",\n");
+        sb.append("    \"etaLectura\": ").append(doubleArrayJson(spec.etaLecturas())).append(",\n");
         sb.append("    \"firmeza\": ").append(doubleArrayJson(spec.firmezas())).append(",\n");
         sb.append("    \"pctTanteador\": ").append(doubleArrayJson(spec.pctTanteadores())).append(",\n");
         sb.append("    \"pctFofoqueiro\": ").append(doubleArrayJson(spec.pctFofoqueiros())).append(",\n");
-        sb.append("    \"alpha\": ").append(doubleArrayJson(spec.alphas())).append("\n");
+        sb.append("    \"alpha\": ").append(doubleArrayJson(spec.alphas())).append(",\n");
+        sb.append("    \"pesoDesconocido\": ").append(doubleArrayJson(spec.pesosDesconocido())).append("\n");
         sb.append("  },\n");
         sb.append("  \"seeds\": ").append(longArrayJson(spec.seeds())).append("\n");
         sb.append("}\n");
@@ -322,7 +371,8 @@ public final class ExperimentoRecienLlegado {
             cmd.addAll(List.of(args));
             Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             try (BufferedReader br =
-                    new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    new BufferedReader(
+                            new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line = br.readLine();
                 int code = p.waitFor();
                 return (code == 0 && line != null && !line.isBlank()) ? line.trim() : "unknown";
@@ -337,12 +387,13 @@ public final class ExperimentoRecienLlegado {
      *
      * <p>Usage:
      * <ul>
-     *   <li>No args: full Cartesian grid (1,296 cells × 30 seeds) → {@code
+     *   <li>No args: full Cartesian grid (8,748 cells × 30 seeds) → {@code
      *       results/trust_<timestamp>.csv} + {@code .json}
      *   <li>{@code --sample} (optional {@code --n=100 --rondas=200 --seeds=5 --out=results}):
-     *       smaller grid for quick inspection.
-     *   <li>{@code --single} (optional {@code --f=2 --eta=0.05 --firmeza=1.0 --tanteador=0.3
-     *       --fofoqueiro=0.05 --alpha=0.5 --n=100 --rondas=200 --seeds=5}): single cell run.
+     *       smaller grid exercising all axes for quick inspection.
+     *   <li>{@code --single} (optional {@code --f=2 --eta-omision=0.1 --eta-lectura=0.1
+     *       --firmeza=1.0 --tanteador=0.3 --fofoqueiro=0.05 --alpha=0.5
+     *       --peso-desconocido=0.5 --n=100 --rondas=200 --seeds=5}): single cell run.
      * </ul>
      */
     public static void main(String[] args) throws Exception {
@@ -352,11 +403,13 @@ public final class ExperimentoRecienLlegado {
         int rondas = RedConfianzaConfig.DEFAULT_RONDAS;
         int seeds = DEFAULT_SEEDS_PER_CELL;
         int singleF = 2;
-        double singleEta = 0.05;
+        double singleEtaOmision = 0.10;
+        double singleEtaLectura = 0.10;
         double singleFirmeza = 1.0;
-        double singleTanteador = 0.3;
+        double singleTanteador = 0.30;
         double singleFofoqueiro = 0.05;
-        double singleAlpha = 0.5;
+        double singleAlpha = 0.50;
+        double singlePesoDesconocido = RedConfianzaConfig.DEFAULT_PESO_DESCONOCIDO;
         Path outDir = Path.of("results");
 
         for (String arg : args) {
@@ -378,8 +431,10 @@ public final class ExperimentoRecienLlegado {
                 seeds = Integer.parseInt(arg.substring(8));
             } else if (arg.startsWith("--f=")) {
                 singleF = Integer.parseInt(arg.substring(4));
-            } else if (arg.startsWith("--eta=")) {
-                singleEta = Double.parseDouble(arg.substring(6));
+            } else if (arg.startsWith("--eta-omision=")) {
+                singleEtaOmision = Double.parseDouble(arg.substring(14));
+            } else if (arg.startsWith("--eta-lectura=")) {
+                singleEtaLectura = Double.parseDouble(arg.substring(14));
             } else if (arg.startsWith("--firmeza=")) {
                 singleFirmeza = Double.parseDouble(arg.substring(10));
             } else if (arg.startsWith("--tanteador=")) {
@@ -388,6 +443,8 @@ public final class ExperimentoRecienLlegado {
                 singleFofoqueiro = Double.parseDouble(arg.substring(13));
             } else if (arg.startsWith("--alpha=")) {
                 singleAlpha = Double.parseDouble(arg.substring(8));
+            } else if (arg.startsWith("--peso-desconocido=")) {
+                singlePesoDesconocido = Double.parseDouble(arg.substring(19));
             } else if (arg.startsWith("--out=")) {
                 outDir = Path.of(arg.substring(6));
             }
@@ -404,11 +461,13 @@ public final class ExperimentoRecienLlegado {
                             Math.min(RedConfianzaConfig.DEFAULT_T0, Math.max(0, rondas / 10)),
                             RedConfianzaConfig.DEFAULT_VENTANA_W,
                             new int[] {singleF},
-                            new double[] {singleEta},
+                            new double[] {singleEtaOmision},
+                            new double[] {singleEtaLectura},
                             new double[] {singleFirmeza},
                             new double[] {singleTanteador},
                             new double[] {singleFofoqueiro},
                             new double[] {singleAlpha},
+                            new double[] {singlePesoDesconocido},
                             secuenciaSemillas(seeds));
         } else if (sample) {
             spec = SweepSpec.sampleGrid(n, rondas, seeds);
@@ -422,11 +481,13 @@ public final class ExperimentoRecienLlegado {
                             RedConfianzaConfig.DEFAULT_T0,
                             RedConfianzaConfig.DEFAULT_VENTANA_W,
                             DEFAULT_F,
-                            DEFAULT_ETA,
+                            DEFAULT_ETA_OMISION,
+                            DEFAULT_ETA_LECTURA,
                             DEFAULT_FIRMEZA,
                             DEFAULT_PCT_TANTEADOR,
                             DEFAULT_PCT_FOFOQUEIRO,
                             DEFAULT_ALPHA,
+                            DEFAULT_PESO_DESCONOCIDO,
                             secuenciaSemillas(seeds));
         }
 

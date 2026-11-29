@@ -2,13 +2,15 @@ package dev.freireservices.social_altruism.trust;
 
 import java.util.Arrays;
 import java.util.Map;
+import java.util.SplittableRandom;
 
 /**
- * Stateless, read-only trust evaluation with exponential decay.
+ * Stateless, read-only trust evaluation with exponential decay and optional read-time distortion.
  *
- * <p>Decay is applied strictly on read and never mutates the underlying CRDT {@link
- * TablaReputacion}. Indirect gossip reports are weighted exclusively by the observer's direct trust
- * ({@code conf_dir(yo -> o)}), avoiding recursion.
+ * <p>Decay and read-time perturbation ({@code etaLectura}) are applied strictly on read and never
+ * mutate the underlying CRDT {@link TablaReputacion}. Indirect gossip reports are weighted
+ * exclusively by the observer's direct trust ({@code conf_dir(yo -> o)}), or by {@code
+ * pesoDesconocido} when no direct observation of the reporter exists, avoiding recursion.
  */
 public final class Confianza {
 
@@ -32,16 +34,17 @@ public final class Confianza {
     /** Direct trust (Beta posterior mean with uniform Beta(1,1) prior). */
     public static double directa(
             TablaReputacion tabla, AgenteId objetivo, long rondaActual, double lambda) {
-        Decaidas d = decaer(tabla.directa(objetivo), rondaActual, lambda);
+        return directaDesdeCuentas(tabla.directa(objetivo), rondaActual, lambda);
+    }
+
+    private static double directaDesdeCuentas(Cuentas directa, long rondaActual, double lambda) {
+        Decaidas d = decaer(directa, rondaActual, lambda);
         return (d.g() + 1.0) / (d.g() + d.m() + 2.0);
     }
 
     /**
-     * Combined direct + indirect trust {@code conf(yo -> x)}.
-     *
-     * <p>{@code conf(yo -> x) = (g_dir + alpha * g_ind + 1) / (g_dir + m_dir + alpha * (g_ind +
-     * m_ind) + 2)}, where {@code g_ind = sum_{o != yo} conf_dir(yo -> o) * g_o(x)} and {@code
-     * m_ind = sum_{o != yo} conf_dir(yo -> o) * m_o(x)}.
+     * Combined direct + indirect trust {@code conf(yo -> x)} with default {@code etaLectura = 0},
+     * {@code pesoDesconocido = 0.5}, and {@code seedConfig = 0}.
      */
     public static double evaluar(
             TablaReputacion tabla,
@@ -49,9 +52,48 @@ public final class Confianza {
             long rondaActual,
             double lambda,
             double alpha) {
+        return evaluar(
+                tabla,
+                objetivo,
+                rondaActual,
+                lambda,
+                alpha,
+                0.0,
+                RedConfianzaConfig.DEFAULT_PESO_DESCONOCIDO,
+                0L);
+    }
+
+    /**
+     * Combined direct + indirect trust {@code conf(yo -> x)} with read-time distortion {@code
+     * etaLectura} and unknown-reporter weight {@code pesoDesconocido}.
+     *
+     * <p>{@code conf(yo -> x) = (g_dir + alpha * g_ind + 1) / (g_dir + m_dir + alpha * (g_ind +
+     * m_ind) + 2)}, where each indirect report {@code (g_o, m_o)} is optionally perturbed on read
+     * by {@code (1 + u)} with {@code u ∈ [-etaLectura, +etaLectura]} derived deterministically from
+     * {@code (propietario, observador, objetivo, rondaActual, seedConfig)}, and weighted by direct
+     * trust in {@code observador} (or {@code pesoDesconocido} if {@code tabla.directa(observador)
+     * == null}).
+     */
+    public static double evaluar(
+            TablaReputacion tabla,
+            AgenteId objetivo,
+            long rondaActual,
+            double lambda,
+            double alpha,
+            double etaLectura,
+            double pesoDesconocido,
+            long seedConfig) {
         if (alpha < 0.0 || alpha > 1.0 || Double.isNaN(alpha)) {
             throw new IllegalArgumentException("alpha must be in [0, 1]: " + alpha);
         }
+        if (etaLectura < 0.0 || etaLectura > 1.0 || Double.isNaN(etaLectura)) {
+            throw new IllegalArgumentException("etaLectura must be in [0, 1]: " + etaLectura);
+        }
+        if (pesoDesconocido < 0.0 || pesoDesconocido > 1.0 || Double.isNaN(pesoDesconocido)) {
+            throw new IllegalArgumentException(
+                    "pesoDesconocido must be in [0, 1]: " + pesoDesconocido);
+        }
+
         Decaidas dir = decaer(tabla.directa(objetivo), rondaActual, lambda);
         if (alpha == 0.0) {
             return (dir.g() + 1.0) / (dir.g() + dir.m() + 2.0);
@@ -74,14 +116,47 @@ public final class Confianza {
             if (observador.equals(yo) || observador.equals(objetivo)) {
                 continue;
             }
-            double pesoReportero = directa(tabla, observador, rondaActual, lambda);
+            Cuentas directaObs = tabla.directa(observador);
+            double pesoReportero =
+                    directaObs == null
+                            ? pesoDesconocido
+                            : directaDesdeCuentas(directaObs, rondaActual, lambda);
+            if (pesoReportero == 0.0) {
+                continue;
+            }
             Decaidas dRep = decaer(reportes.get(observador), rondaActual, lambda);
-            gInd += pesoReportero * dRep.g();
-            mInd += pesoReportero * dRep.m();
+            double gRep = dRep.g();
+            double mRep = dRep.m();
+            if (etaLectura > 0.0) {
+                long hash =
+                        hashLectura(yo.id(), observador.id(), objetivo.id(), rondaActual, seedConfig);
+                double u = (new SplittableRandom(hash).nextDouble() * 2.0 - 1.0) * etaLectura;
+                double factor = 1.0 + u;
+                gRep *= factor;
+                mRep *= factor;
+            }
+            gInd += pesoReportero * gRep;
+            mInd += pesoReportero * mRep;
         }
 
         double num = dir.g() + alpha * gInd + 1.0;
         double den = dir.g() + dir.m() + alpha * (gInd + mInd) + 2.0;
         return num / den;
+    }
+
+    static long hashLectura(
+            int propietario, int observador, int objetivo, long rondaActual, long seedConfig) {
+        long h = mix64(seedConfig ^ 0x9E3779B97F4A7C15L);
+        h = mix64(h ^ propietario);
+        h = mix64(h ^ observador);
+        h = mix64(h ^ objetivo);
+        h = mix64(h ^ rondaActual);
+        return h;
+    }
+
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 }

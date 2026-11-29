@@ -4,9 +4,11 @@ import dev.freireservices.social_altruism.chat.participant.ParticipantType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.random.RandomGenerator;
 
 /**
@@ -23,6 +25,7 @@ public final class AgenteEstado {
     private final Map<AgenteId, Long> bloqueoHasta = new HashMap<>();
     private final Map<AgenteId, Long> defeccionesContra = new HashMap<>();
     private final Map<AgenteId, Long> represaliasDe = new HashMap<>();
+    private final Set<AgenteId> tanteados = new HashSet<>();
 
     private AgenteId objetivoFofoqueiro;
     private double payoffAcumulado;
@@ -69,13 +72,26 @@ public final class AgenteEstado {
         return hasta != null && ronda < hasta;
     }
 
+    public double evaluarConfianza(
+            AgenteId objetivo, long ronda, RedConfianzaConfig config, long seedConfig) {
+        return Confianza.evaluar(
+                tabla,
+                objetivo,
+                ronda,
+                config.lambda(),
+                config.alpha(),
+                config.etaLectura(),
+                config.pesoDesconocido(),
+                seedConfig);
+    }
+
     public double evaluarConfianza(AgenteId objetivo, long ronda, RedConfianzaConfig config) {
-        return Confianza.evaluar(tabla, objetivo, ronda, config.lambda(), config.alpha());
+        return evaluarConfianza(objetivo, ronda, config, 0L);
     }
 
     /** Decides whether this agent (acting as trustor/client/lender) extends trust to {@code socio}. */
     public boolean decideCooperarComoTrustor(
-            AgenteId socio, long ronda, RedConfianzaConfig config) {
+            AgenteId socio, long ronda, RedConfianzaConfig config, long seedConfig) {
         if (estaBloqueado(socio, ronda)) {
             return false;
         }
@@ -83,8 +99,13 @@ public final class AgenteEstado {
             case PICARO -> false;
             case SANTO -> true;
             case JUSTICIERO, TANTEADOR, FOFOQUEIRO, PUENTE ->
-                    evaluarConfianza(socio, ronda, config) >= umbralPropio;
+                    evaluarConfianza(socio, ronda, config, seedConfig) >= umbralPropio;
         };
+    }
+
+    public boolean decideCooperarComoTrustor(
+            AgenteId socio, long ronda, RedConfianzaConfig config) {
+        return decideCooperarComoTrustor(socio, ronda, config, 0L);
     }
 
     /**
@@ -97,6 +118,11 @@ public final class AgenteEstado {
             case SANTO, JUSTICIERO, FOFOQUEIRO, PUENTE -> true;
             case TANTEADOR -> firmezaEstimada(trustor, config.priorFirmeza()) >= config.theta();
         };
+    }
+
+    /** Number of past defections this agent has attempted against {@code objetivo}. */
+    public long defeccionesContra(AgenteId objetivo) {
+        return defeccionesContra.getOrDefault(objetivo, 0L);
     }
 
     /**
@@ -115,10 +141,57 @@ public final class AgenteEstado {
 
     /** Records whether a {@code TANTEADOR}'s defection against {@code trustor} met retaliation (a). */
     public void registrarResultadoDefeccion(AgenteId trustor, boolean recibioRepresalia) {
+        tanteados.add(trustor);
         defeccionesContra.merge(trustor, 1L, Long::sum);
         if (recibioRepresalia) {
             represaliasDe.merge(trustor, 1L, Long::sum);
         }
+    }
+
+    /**
+     * Active-probing target selection for {@link ParticipantType#TANTEADOR}: considers active
+     * neighbors with {@code firmezaEstimada < theta}, prioritizing those with no prior probing
+     * history ({@code !tanteados.contains(cand) && defeccionesContra == 0}) first so neighbors who
+     * already rejected earlier proposals do not starve other soft targets.
+     *
+     * @return chosen target {@link AgenteId}, or {@code null} if no active neighbor is below {@code
+     *     theta}
+     */
+    public AgenteId seleccionarObjetivoTanteo(
+            int[] vecinosActivos, RedConfianzaConfig config, RandomGenerator rng) {
+        if (tipo != ParticipantType.TANTEADOR || vecinosActivos.length == 0) {
+            return null;
+        }
+        List<AgenteId> sinHistorial = null;
+        List<AgenteId> blandos = null;
+        double prior = config.priorFirmeza();
+        double theta = config.theta();
+        for (int v : vecinosActivos) {
+            AgenteId cand = new AgenteId(v);
+            if (firmezaEstimada(cand, prior) < theta) {
+                if (!tanteados.contains(cand) && defeccionesContra(cand) == 0L) {
+                    if (sinHistorial == null) {
+                        sinHistorial = new ArrayList<>();
+                    }
+                    sinHistorial.add(cand);
+                } else {
+                    if (blandos == null) {
+                        blandos = new ArrayList<>();
+                    }
+                    blandos.add(cand);
+                }
+            }
+        }
+        AgenteId elegido = null;
+        if (sinHistorial != null) {
+            elegido = sinHistorial.get(rng.nextInt(sinHistorial.size()));
+        } else if (blandos != null) {
+            elegido = blandos.get(rng.nextInt(blandos.size()));
+        }
+        if (elegido != null) {
+            tanteados.add(elegido);
+        }
+        return elegido;
     }
 
     /**
@@ -173,7 +246,7 @@ public final class AgenteEstado {
         if (tipo == ParticipantType.FOFOQUEIRO) {
             objetivo = seleccionarObjetivoFofoca(rng);
         }
-        return tabla.prepararFragmento(config.tamanoFragmento(), config.eta(), objetivo, rng);
+        return tabla.prepararFragmento(config.tamanoFragmento(), config.etaOmision(), objetivo, rng);
     }
 
     /** Optional hook to pin a {@code FOFOQUEIRO}'s smear target deterministically (e.g. in tests). */

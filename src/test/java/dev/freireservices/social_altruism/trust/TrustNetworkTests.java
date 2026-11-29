@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.*;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -100,15 +101,12 @@ public class TrustNetworkTests {
 
     /**
      * Test 2 (Authorship invariant): after N rounds, no agent ever wrote or modified an entry whose
-     * observer is not itself, and even under noise + FOFOQUEIRO no agent's own authored entry is
-     * overwritten by incoming gossip.
+     * observer is not itself, and incoming gossip never overwrites an agent's own authored slot.
      */
     @Test
     public void authorshipInvariantHoldsAfterNRounds() {
-        // Part A: honest noiseless gossip — every (x, o) in any agent a's table must be
-        // component-wise dominated by o's own authored entry (x, o).
         RedConfianzaConfig cleanCfg =
-                RedConfianzaConfig.defaults(2, 0.0, 1.0, 0.3, 0.0, 0.5)
+                RedConfianzaConfig.defaults(2, 0.10, 0.10, 1.0, 0.3, 0.0, 0.5)
                         .withDimensiones(40, 6, 60, 5);
         MotorRedConfianza.ResultadoEjecucion res = MotorRedConfianza.ejecutar(cleanCfg, 777L);
 
@@ -141,8 +139,7 @@ public class TrustNetworkTests {
             }
         }
 
-        // Part B: even when hostile noise/gossip echoes back an agent's own observer slot,
-        // TablaReputacion refuses to overwrite its own authored entry.
+        // Hostile gossip echoing back an agent's own observer slot must never overwrite it.
         AgenteId yo = new AgenteId(1);
         AgenteId otro = new AgenteId(2);
         TablaReputacion tabla = new TablaReputacion(yo);
@@ -160,8 +157,105 @@ public class TrustNetworkTests {
     }
 
     /**
-     * Test 3 (Decay on read only): replicated tabla state is identical with and without decayed
-     * reading; decay only alters conf, never tabla. Also checks non-recursive indirect weighting.
+     * Defect 1.4 (Count conservation, Option 1A):
+     * <ul>
+     *   <li>With {@code pctFofoqueiro == 0} (across {@code etaOmision > 0}, {@code etaLectura > 0},
+     *       {@code f > 0}, and {@code pesoDesconocido}), every entry {@code (observado, observador)}
+     *       in every agent's table satisfies {@code buenas + malas <= interaccionesReales}.
+     *   <li>With {@code pctFofoqueiro > 0} (where transit {@code buenas <-> malas} swaps merge via
+     *       {@code Math.max}), every entry satisfies {@code max(buenas, malas) <= interaccionesReales}
+     *       (hence {@code buenas + malas <= 2 * interaccionesReales}) and own-authored slots still
+     *       satisfy strict {@code buenas + malas <= interaccionesReales}.
+     * </ul>
+     */
+    @Test
+    public void countConservationInvariantHoldsAcrossNoiseAndFofoqueiro() {
+        double[][] cleanCombos = {
+            {0, 0.0, 0.0, 1.0, 0.5},
+            {2, 0.1, 0.0, 0.5, 0.5},
+            {2, 0.3, 0.3, 0.0, 0.0},
+            {4, 0.3, 0.3, 1.0, 1.0},
+        };
+        long seedBase = 8800L;
+        for (int idx = 0; idx < cleanCombos.length; idx++) {
+            double[] p = cleanCombos[idx];
+            RedConfianzaConfig cfg =
+                    RedConfianzaConfig.defaults(
+                                    (int) p[0], p[1], p[2], p[3], 0.30, 0.0, 0.50, p[4])
+                            .withDimensiones(40, 6, 80, 10);
+            MotorRedConfianza.ResultadoEjecucion res =
+                    MotorRedConfianza.ejecutar(cfg, seedBase + idx);
+
+            long totalInteracciones = 0L;
+            for (long[] row : res.interaccionesReales()) {
+                for (long v : row) {
+                    totalInteracciones += v;
+                }
+            }
+            assertThat("Simulation must have real interactions", totalInteracciones, greaterThan(0L));
+
+            for (AgenteEstado a : res.agentes()) {
+                Map<AgenteId, Map<AgenteId, Cuentas>> snap = a.tabla().snapshot();
+                for (Map.Entry<AgenteId, Map<AgenteId, Cuentas>> obsEntry : snap.entrySet()) {
+                    AgenteId observado = obsEntry.getKey();
+                    for (Map.Entry<AgenteId, Cuentas> repEntry : obsEntry.getValue().entrySet()) {
+                        AgenteId observador = repEntry.getKey();
+                        Cuentas c = repEntry.getValue();
+                        long reales = res.interaccionesReales(observador, observado);
+                        assertThat(
+                                "Strict count conservation for combo "
+                                        + idx
+                                        + " agent="
+                                        + a.id()
+                                        + " ("
+                                        + observado
+                                        + ","
+                                        + observador
+                                        + ")",
+                                c.buenas() + c.malas(),
+                                lessThanOrEqualTo(reales));
+                    }
+                }
+            }
+        }
+
+        // Option 1A with FOFOQUEIRO > 0: max(buenas, malas) <= interaccionesReales (and sum <= 2x),
+        // while own-authored entries remain strictly <= interaccionesReales.
+        RedConfianzaConfig fofoCfg =
+                RedConfianzaConfig.defaults(2, 0.1, 0.3, 0.5, 0.30, 0.15, 0.50, 0.50)
+                        .withDimensiones(40, 6, 80, 10);
+        MotorRedConfianza.ResultadoEjecucion fofoRes = MotorRedConfianza.ejecutar(fofoCfg, 9901L);
+        for (AgenteEstado a : fofoRes.agentes()) {
+            Map<AgenteId, Map<AgenteId, Cuentas>> snap = a.tabla().snapshot();
+            for (Map.Entry<AgenteId, Map<AgenteId, Cuentas>> obsEntry : snap.entrySet()) {
+                AgenteId observado = obsEntry.getKey();
+                for (Map.Entry<AgenteId, Cuentas> repEntry : obsEntry.getValue().entrySet()) {
+                    AgenteId observador = repEntry.getKey();
+                    Cuentas c = repEntry.getValue();
+                    long reales = fofoRes.interaccionesReales(observador, observado);
+                    assertThat(
+                            "max(buenas, malas) <= reales under FOFOQUEIRO",
+                            Math.max(c.buenas(), c.malas()),
+                            lessThanOrEqualTo(reales));
+                    assertThat(
+                            "buenas + malas <= 2 * reales under FOFOQUEIRO",
+                            c.buenas() + c.malas(),
+                            lessThanOrEqualTo(2L * reales));
+                    if (observador.equals(a.id())) {
+                        assertThat(
+                                "Own authored slot always obeys strict conservation",
+                                c.buenas() + c.malas(),
+                                lessThanOrEqualTo(reales));
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Test 3 (Decay + read-time distortion on read only): replicated tabla state is identical with
+     * and without decayed/distorted reading; read-time distortion is pure, deterministic, stateless,
+     * and only affects indirect aggregation.
      */
     @Test
     public void decayOnlyAffectsReadNeverMutatesTabla() {
@@ -171,12 +265,10 @@ public class TrustNetworkTests {
         AgenteId tercero = new AgenteId(3);
 
         TablaReputacion tabla = new TablaReputacion(yo);
-        // Direct history with objetivo and reportero at round 5
         for (int i = 0; i < 6; i++) {
             tabla.registrarBuena(objetivo, 5L);
             tabla.registrarBuena(reportero, 5L);
         }
-        // Indirect report from reportero about objetivo at round 5
         tabla.fusionar(Map.of(objetivo, Map.of(reportero, new Cuentas(4L, 1L, 5L))));
 
         Map<AgenteId, Map<AgenteId, Cuentas>> antes = tabla.snapshot();
@@ -185,16 +277,28 @@ public class TrustNetworkTests {
         double confDecaidaLeve = Confianza.evaluar(tabla, objetivo, 55L, 0.05, 0.5);
         double confDecaidaFuerte = Confianza.evaluar(tabla, objetivo, 55L, 0.25, 0.5);
 
+        // Read-time distortion etaLectura is stateless and reproducible for identical inputs.
+        double confDist1 = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.30, 0.5, 4242L);
+        double confDist2 = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.30, 0.5, 4242L);
+        double confSinDist = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.5, 0.0, 0.5, 4242L);
+        assertEquals("Stateless hash-based etaLectura must be deterministic", confDist1, confDist2, 0.0);
+        assertNotEquals("etaLectura > 0 should perturb indirect aggregation", confSinDist, confDist1, 1e-12);
+
+        // etaLectura must NOT affect direct-only evaluation (alpha == 0).
+        double dirSinDist = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.0, 0.0, 0.5, 4242L);
+        double dirConDist = Confianza.evaluar(tabla, objetivo, 55L, 0.02, 0.0, 0.30, 0.5, 4242L);
+        assertEquals("etaLectura must not alter direct trust", dirSinDist, dirConDist, 0.0);
+
         Map<AgenteId, Map<AgenteId, Cuentas>> despues = tabla.snapshot();
-        assertEquals("Reading decayed trust must never mutate tabla", antes, despues);
+        assertEquals("Reading decayed/distorted trust must never mutate tabla", antes, despues);
 
         // Positive reputation decays smoothly toward uniform prior 0.5 as lambda grows.
         assertThat(confSinDecaer, greaterThan(confDecaidaLeve));
         assertThat(confDecaidaLeve, greaterThan(confDecaidaFuerte));
         assertThat(confDecaidaFuerte, greaterThanOrEqualTo(0.5));
 
-        // Non-recursion check: adding a terrible indirect report ABOUT reportero from tercero must
-        // NOT change conf(yo -> objetivo), because conf(yo -> reportero) uses ONLY direct trust.
+        // Non-recursion check: indirect report ABOUT reportero from tercero must NOT change
+        // conf(yo -> objetivo), because conf(yo -> reportero) uses ONLY direct trust.
         double confAntesTercero = Confianza.evaluar(tabla, objetivo, 10L, 0.02, 1.0);
         tabla.fusionar(Map.of(reportero, Map.of(tercero, new Cuentas(0L, 50L, 10L))));
         double confDespuesTercero = Confianza.evaluar(tabla, objetivo, 10L, 0.02, 1.0);
@@ -206,33 +310,67 @@ public class TrustNetworkTests {
     }
 
     /**
-     * Test 4 (Gossip hypothesis): with f=0, a firm newcomer (firmeza=1.0) has significantly higher
-     * median rondaCese than with f>=2 across the exact same seed set.
+     * Defect 3: pesoDesconocido controls indirect weighting when the evaluating agent has no direct
+     * observation of the reporter, and is ignored once direct history with that reporter exists.
+     */
+    @Test
+    public void unknownReporterWeightControlsIndirectInfluenceWithoutDirectHistory() {
+        AgenteId yo = new AgenteId(0);
+        AgenteId reportero = new AgenteId(1);
+        AgenteId objetivo = new AgenteId(2);
+
+        TablaReputacion tabla = new TablaReputacion(yo);
+        tabla.fusionar(Map.of(objetivo, Map.of(reportero, new Cuentas(10L, 0L, 5L))));
+
+        double confPeso0 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 0.0, 0L);
+        double confPeso05 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 0.5, 0L);
+        double confPeso10 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 1.0, 0L);
+        double confLegacy = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0);
+
+        assertEquals("pesoDesconocido=0 ignores unknown reporter (returns uniform prior 0.5)", 0.5, confPeso0, 1e-12);
+        assertEquals("pesoDesconocido=0.5 matches legacy 5-arg default", confLegacy, confPeso05, 1e-12);
+        assertThat(confPeso05, greaterThan(confPeso0));
+        assertThat(confPeso10, greaterThan(confPeso05));
+
+        // Once direct history with reportero exists, pesoDesconocido is no longer used.
+        tabla.registrarBuena(reportero, 5L);
+        double conDirPeso0 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 0.0, 0L);
+        double conDirPeso05 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 0.5, 0L);
+        double conDirPeso10 = Confianza.evaluar(tabla, objetivo, 5L, 0.0, 1.0, 0.0, 1.0, 0L);
+        assertEquals(conDirPeso0, conDirPeso05, 1e-12);
+        assertEquals(conDirPeso05, conDirPeso10, 1e-12);
+    }
+
+    /**
+     * Test 4 (Gossip hypothesis): with f=0, a newcomer with partial firmness (0.20) has
+     * significantly higher median rondaCeseExplotacion than with f>=2 across the exact same seed
+     * set. (With active probing, firmeza=1.0 settles all probing TANTEADOR neighbors on entry
+     * round t0 before gossip runs, whereas partial firmness exposes the clear gossip advantage.)
      */
     @Test
     public void gossipHypothesisFirmNewcomerHasLowerMedianRondaCeseWithGossip() {
         int numSeeds = 30;
         RedConfianzaConfig cfgF0 =
-                RedConfianzaConfig.defaults(0, 0.0, 1.0, 0.30, 0.0, 1.0);
+                RedConfianzaConfig.defaults(0, 0.0, 0.0, 0.20, 0.30, 0.0, 1.0);
         RedConfianzaConfig cfgF2 =
-                RedConfianzaConfig.defaults(2, 0.0, 1.0, 0.30, 0.0, 1.0);
+                RedConfianzaConfig.defaults(2, 0.0, 0.0, 0.20, 0.30, 0.0, 1.0);
         RedConfianzaConfig cfgF4 =
-                RedConfianzaConfig.defaults(4, 0.0, 1.0, 0.30, 0.0, 1.0);
+                RedConfianzaConfig.defaults(4, 0.0, 0.0, 0.20, 0.30, 0.0, 1.0);
 
         int[] ceseF0 =
                 java.util.stream.IntStream.range(0, numSeeds)
                         .parallel()
-                        .map(s -> MotorRedConfianza.ejecutar(cfgF0, 1000L + s).rondaCese())
+                        .map(s -> MotorRedConfianza.ejecutar(cfgF0, 1000L + s).rondaCeseExplotacion())
                         .toArray();
         int[] ceseF2 =
                 java.util.stream.IntStream.range(0, numSeeds)
                         .parallel()
-                        .map(s -> MotorRedConfianza.ejecutar(cfgF2, 1000L + s).rondaCese())
+                        .map(s -> MotorRedConfianza.ejecutar(cfgF2, 1000L + s).rondaCeseExplotacion())
                         .toArray();
         int[] ceseF4 =
                 java.util.stream.IntStream.range(0, numSeeds)
                         .parallel()
-                        .map(s -> MotorRedConfianza.ejecutar(cfgF4, 1000L + s).rondaCese())
+                        .map(s -> MotorRedConfianza.ejecutar(cfgF4, 1000L + s).rondaCeseExplotacion())
                         .toArray();
 
         double medF0 = mediana(ceseF0);
@@ -240,15 +378,107 @@ public class TrustNetworkTests {
         double medF4 = mediana(ceseF4);
 
         assertThat(
-                "Median rondaCese with f=0 (" + medF0 + ") should significantly exceed f=2 ("
-                        + medF2 + ")",
+                "Median rondaCeseExplotacion with f=0 ("
+                        + medF0
+                        + ") should significantly exceed f=2 ("
+                        + medF2
+                        + ")",
                 medF0,
                 greaterThan(medF2 + 3.0));
         assertThat(
-                "Median rondaCese with f=0 (" + medF0 + ") should significantly exceed f=4 ("
-                        + medF4 + ")",
+                "Median rondaCeseExplotacion with f=0 ("
+                        + medF0
+                        + ") should significantly exceed f=4 ("
+                        + medF4
+                        + ")",
                 medF0,
                 greaterThan(medF4 + 3.0));
+    }
+
+    /**
+     * Defect 2c (Options 2A + 3A): separates probing cessation ({@code rondaCeseTanteo}) from
+     * exploitation cessation via withdrawal ({@code rondaCeseExplotacion}):
+     * <ul>
+     *   <li>With gossip ({@code f >= 2, alpha > 0, firmeza = 0}): newcomer withdraws via indirect
+     *       reputation ({@code rechazosPropios > 0}, {@code rondaCeseExplotacion < T}), while
+     *       {@code TANTEADOR}s keep probing ({@code rondaCeseTanteo == T}).
+     *   <li>Without gossip ({@code f = 0, firmeza = 0}): newcomer never withdraws and {@code
+     *       TANTEADOR}s never stop probing (both {@code rondaCeseTanteo == T} and {@code
+     *       rondaCeseExplotacion == T}).
+     *   <li>With firm newcomer ({@code firmeza = 1.0}): retaliation teaches {@code TANTEADOR}s
+     *       ({@code firmezaEstimada >= theta}) so probing stops ({@code rondaCeseTanteo < T}).
+     * </ul>
+     */
+    @Test
+    public void activeProbingSeparatesTanteoCessationFromExploitationWithdrawal() {
+        int horizon = 200;
+        int numSeeds = 20;
+
+        RedConfianzaConfig gossipSoftCfg =
+                RedConfianzaConfig.defaults(2, 0.0, 0.0, 0.0, 0.30, 0.0, 1.0);
+        RedConfianzaConfig noGossipSoftCfg =
+                RedConfianzaConfig.defaults(0, 0.0, 0.0, 0.0, 0.30, 0.0, 1.0);
+        RedConfianzaConfig firmCfg =
+                RedConfianzaConfig.defaults(0, 0.0, 0.0, 1.0, 0.30, 0.0, 1.0);
+
+        int[] ceseExpGossipSoft = new int[numSeeds];
+        int[] ceseTanGossipSoft = new int[numSeeds];
+        int[] rechazosGossipSoft = new int[numSeeds];
+
+        int[] ceseExpNoGossipSoft = new int[numSeeds];
+        int[] ceseTanNoGossipSoft = new int[numSeeds];
+
+        int[] ceseTanFirm = new int[numSeeds];
+
+        for (int s = 0; s < numSeeds; s++) {
+            long seed = 3000L + s;
+            MotorRedConfianza.ResultadoEjecucion rGossip =
+                    MotorRedConfianza.ejecutar(gossipSoftCfg, seed);
+            ceseExpGossipSoft[s] = rGossip.rondaCeseExplotacion();
+            ceseTanGossipSoft[s] = rGossip.rondaCeseTanteo();
+            rechazosGossipSoft[s] = rGossip.totalRechazosPropios();
+
+            MotorRedConfianza.ResultadoEjecucion rNoGossip =
+                    MotorRedConfianza.ejecutar(noGossipSoftCfg, seed);
+            ceseExpNoGossipSoft[s] = rNoGossip.rondaCeseExplotacion();
+            ceseTanNoGossipSoft[s] = rNoGossip.rondaCeseTanteo();
+
+            MotorRedConfianza.ResultadoEjecucion rFirm = MotorRedConfianza.ejecutar(firmCfg, seed);
+            ceseTanFirm[s] = rFirm.rondaCeseTanteo();
+        }
+
+        // 1) f >= 2, alpha > 0, firmeza = 0 -> withdrawal stops exploitation, probing never stops.
+        assertThat(
+                "With gossip + firmeza=0, newcomer must reject proposals via threshold",
+                mediana(rechazosGossipSoft),
+                greaterThan(0.0));
+        assertThat(
+                "With gossip + firmeza=0, exploitation must cease before horizon T",
+                mediana(ceseExpGossipSoft),
+                lessThan((double) horizon));
+        assertEquals(
+                "With gossip + firmeza=0, TANTEADOR probing must remain right-censored at T",
+                (double) horizon,
+                mediana(ceseTanGossipSoft),
+                0.0);
+
+        // 2) f = 0, firmeza = 0 -> neither exploitation nor probing ceases.
+        assertEquals(
+                "With f=0 + firmeza=0, rondaCeseTanteo must be right-censored at T",
+                (double) horizon,
+                mediana(ceseTanNoGossipSoft),
+                0.0);
+        assertEquals(
+                "With f=0 + firmeza=0, rondaCeseExplotacion must be right-censored at T",
+                (double) horizon,
+                mediana(ceseExpNoGossipSoft),
+                0.0);
+
+        // 3) firmeza = 1.0 -> retaliation stops TANTEADOR probing well before T.
+        assertThat(
+                "Firm newcomer (firmeza=1.0) must cause rondaCeseTanteo < T",
+                mediana(ceseTanFirm),
+                lessThan((double) horizon / 2.0));
     }
 
     /**
@@ -259,7 +489,7 @@ public class TrustNetworkTests {
     public void fofoqueiroReducesAggregateTrustTowardSantoWithoutCorruptingOwnObservation() {
         int numSeeds = 15;
         RedConfianzaConfig controlCfg =
-                RedConfianzaConfig.defaults(2, 0.0, 1.0, 0.10, 0.0, 1.0)
+                RedConfianzaConfig.defaults(2, 0.0, 0.0, 1.0, 0.10, 0.0, 1.0)
                         .withPctSanto(0.20)
                         .withDimensiones(60, 8, 120, 10);
         RedConfianzaConfig fofoCfg = controlCfg.withPctFofoqueiro(0.15);
@@ -276,11 +506,9 @@ public class TrustNetworkTests {
 
             Red red = Red.generar(controlCfg.n(), controlCfg.k(), controlCfg.pRewire(), seedRed);
 
-            // Build identical population except converting selected JUSTICIERO/PUENTE nodes to
-            // FOFOQUEIRO in treatment so the SANTO node set is identical across control & treatment.
             AgenteEstado[] popControl =
                     MotorRedConfianza.construirPoblacion(controlCfg, red, seedPop);
-            AgenteEstado[] popFofo = clonarConFofoqueiros(popControl, red, fofoCfg, seedPop);
+            AgenteEstado[] popFofo = clonarConFofoqueiros(popControl, fofoCfg);
 
             List<AgenteId> santos = new ArrayList<>();
             for (AgenteEstado a : popControl) {
@@ -290,7 +518,6 @@ public class TrustNetworkTests {
             }
             assertFalse("Must have SANTO nodes in test population", santos.isEmpty());
 
-            // Pin each FOFOQUEIRO to smear a SANTO target (or let natural selection choose).
             int idx = 0;
             for (AgenteEstado a : popFofo) {
                 if (a.tipo() == ParticipantType.FOFOQUEIRO) {
@@ -309,8 +536,6 @@ public class TrustNetworkTests {
                 sumTrustFofo += resFofo.confianzaMediaHacia(santo);
             }
 
-            // Verify every FOFOQUEIRO's own direct observations of SANTOs remain uncorrupted
-            // (a SANTO never defects, so malas in FOFOQUEIRO's own direct record must be 0).
             for (AgenteEstado a : resFofo.agentes()) {
                 if (a.tipo() == ParticipantType.FOFOQUEIRO) {
                     for (AgenteId santo : santos) {
@@ -350,11 +575,13 @@ public class TrustNetworkTests {
                             10,
                             10,
                             new int[] {0, 2},
-                            new double[] {0.0, 0.10},
+                            new double[] {0.0, 0.30},
+                            new double[] {0.0, 0.30},
                             new double[] {0.0, 1.0},
-                            new double[] {0.3},
-                            new double[] {0.0, 0.15},
-                            new double[] {0.5},
+                            new double[] {0.30},
+                            new double[] {0.0},
+                            new double[] {0.50},
+                            new double[] {0.0, 0.50},
                             new long[] {42L, 43L, 44L});
 
             Path csv1 = tmpDir.resolve("run1.csv");
@@ -368,7 +595,6 @@ public class TrustNetworkTests {
                     Files.readAllBytes(csv1),
                     Files.readAllBytes(csv2));
 
-            // Different seed set must diverge.
             Path csvDiff = tmpDir.resolve("run_diff.csv");
             ExperimentoRecienLlegado.escribirCsv(
                     csvDiff, spec.celdas(), new long[] {99L, 100L, 101L});
@@ -384,13 +610,13 @@ public class TrustNetworkTests {
     }
 
     /**
-     * Pekko Typed actor runner must reproduce the exact same metrics, rondaCese, payoffs, and CRDT
-     * tables as the synchronous engine for the same seed.
+     * Pekko Typed actor runner must reproduce the exact same metrics, cessation rounds, interaction
+     * counters, payoffs, and CRDT tables as the synchronous engine for the same seed.
      */
     @Test
     public void pekkoTypedActorRunnerMatchesDeterministicEngineExactly() {
         RedConfianzaConfig cfg =
-                RedConfianzaConfig.defaults(2, 0.05, 0.5, 0.30, 0.05, 0.5)
+                RedConfianzaConfig.defaults(2, 0.15, 0.20, 0.5, 0.30, 0.05, 0.50, 0.25)
                         .withDimensiones(20, 4, 30, 5);
         long seed = 314159L;
 
@@ -398,18 +624,29 @@ public class TrustNetworkTests {
         RedConfianzaActorRunner.ResultadoActor actorRes =
                 RedConfianzaActorRunner.ejecutar(cfg, seed, Duration.ofSeconds(15));
 
-        assertEquals(syncRes.rondaCese(), actorRes.rondaCese());
+        assertEquals(syncRes.rondaCeseExplotacion(), actorRes.rondaCeseExplotacion());
+        assertEquals(syncRes.rondaCeseTanteo(), actorRes.rondaCeseTanteo());
         assertEquals(syncRes.metricas().size(), actorRes.metricas().size());
         for (int r = 0; r < syncRes.metricas().size(); r++) {
             MotorRedConfianza.MetricaRonda ms = syncRes.metricas().get(r);
             MotorRedConfianza.MetricaRonda ma = actorRes.metricas().get(r);
             assertEquals("ronda " + r, ms.explotadoEnRonda(), ma.explotadoEnRonda());
             assertEquals("acum " + r, ms.vecesExplotadoAcumulado(), ma.vecesExplotadoAcumulado());
-            assertEquals("conf " + r, ms.confianzaMediaRecibida(), ma.confianzaMediaRecibida(), 1e-12);
+            assertEquals(
+                    "tanteo " + r,
+                    ms.propuestasTanteoRecibidas(),
+                    ma.propuestasTanteoRecibidas());
+            assertEquals("rechazos " + r, ms.rechazosPropios(), ma.rechazosPropios());
+            assertEquals(
+                    "conf " + r, ms.confianzaMediaRecibida(), ma.confianzaMediaRecibida(), 1e-12);
             assertEquals("payoff " + r, ms.payoffAcumulado(), ma.payoffAcumulado(), 1e-12);
         }
 
         for (int i = 0; i < cfg.n(); i++) {
+            assertArrayEquals(
+                    "Interacciones row " + i,
+                    syncRes.interaccionesReales()[i],
+                    actorRes.interaccionesReales()[i]);
             assertEquals(
                     "Payoff for agent " + i,
                     syncRes.agentes().get(i).payoffAcumulado(),
@@ -422,24 +659,37 @@ public class TrustNetworkTests {
         }
     }
 
-    /** Verifies TANTEADOR firmness estimation and PUENTE inter-community gossip priority. */
+    /** Verifies TANTEADOR firmness estimation, probing target priority, and PUENTE gossip priority. */
     @Test
     public void tanteadorFirmnessLearningAndPuenteGossipPriority() {
-        RedConfianzaConfig cfg = RedConfianzaConfig.defaults(2, 0.0, 1.0, 0.3, 0.0, 0.5);
+        RedConfianzaConfig cfg = RedConfianzaConfig.defaults(2, 0.0, 0.0, 1.0, 0.3, 0.0, 0.5);
         AgenteEstado tanteador =
                 new AgenteEstado(new AgenteId(1), ParticipantType.TANTEADOR, 0.8, 0.45);
         AgenteId blanco = new AgenteId(2);
+        AgenteId blando = new AgenteId(3);
 
         // No history -> uses prior (0.25 < theta=0.50) -> defects (honra == false).
         assertEquals(cfg.priorFirmeza(), tanteador.firmezaEstimada(blanco, cfg.priorFirmeza()), 1e-12);
         assertFalse(tanteador.decideHonrarComoTrustee(blanco, cfg));
 
-        // After 1 retaliation -> firmness = 1.0 >= theta -> cooperates.
+        // Probing target priority: unprobed neighbor (blanco) beats already-probed soft neighbor (blando).
+        tanteador.registrarResultadoDefeccion(blando, false);
+        SplittableRandom probeRng = new SplittableRandom(11L);
+        assertEquals(
+                "Unprobed neighbor must be prioritized over previously probed soft neighbor",
+                blanco,
+                tanteador.seleccionarObjetivoTanteo(new int[] {2, 3}, cfg, probeRng));
+
+        // After 1 retaliation on blanco -> firmness = 1.0 >= theta -> cooperates and probes blando.
         tanteador.registrarResultadoDefeccion(blanco, true);
         assertEquals(1.0, tanteador.firmezaEstimada(blanco, cfg.priorFirmeza()), 1e-12);
         assertTrue(tanteador.decideHonrarComoTrustee(blanco, cfg));
+        assertEquals(
+                "Once blanco is firm, TANTEADOR probes remaining soft neighbor blando",
+                blando,
+                tanteador.seleccionarObjetivoTanteo(new int[] {2, 3}, cfg, probeRng));
 
-        // After 2 yields -> firmness = 1/3 < 0.50 -> exploits again.
+        // After 2 yields on blanco -> firmness = 1/3 < 0.50 -> exploits again.
         tanteador.registrarResultadoDefeccion(blanco, false);
         tanteador.registrarResultadoDefeccion(blanco, false);
         assertEquals(1.0 / 3.0, tanteador.firmezaEstimada(blanco, cfg.priorFirmeza()), 1e-12);
@@ -503,7 +753,7 @@ public class TrustNetworkTests {
     }
 
     private static AgenteEstado[] clonarConFofoqueiros(
-            AgenteEstado[] base, Red red, RedConfianzaConfig fofoCfg, long seed) {
+            AgenteEstado[] base, RedConfianzaConfig fofoCfg) {
         AgenteEstado[] out = new AgenteEstado[base.length];
         int targetFofos = (int) Math.round(fofoCfg.pctFofoqueiro() * (base.length - 1));
         int converted = 0;

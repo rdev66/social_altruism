@@ -15,15 +15,18 @@ public final class AgenteRedActor {
 
     private AgenteRedActor() {}
 
-    public static Behavior<AgenteMensaje> create(AgenteEstado estado, RedConfianzaConfig config) {
+    public static Behavior<AgenteMensaje> create(
+            AgenteEstado estado, RedConfianzaConfig config, long seedConfig) {
         return Behaviors.receive(AgenteMensaje.class)
                 .onMessage(
                         DecidirTrustor.class,
                         msg -> {
+                            boolean bloqueado = estado.estaBloqueado(msg.socio(), msg.ronda());
                             boolean coopera =
-                                    estado.decideCooperarComoTrustor(
-                                            msg.socio(), msg.ronda(), config);
-                            msg.replyTo().tell(new DecisionTrustor(coopera));
+                                    !bloqueado
+                                            && estado.decideCooperarComoTrustor(
+                                                    msg.socio(), msg.ronda(), config, seedConfig);
+                            msg.replyTo().tell(new DecisionTrustor(coopera, bloqueado));
                             return Behaviors.same();
                         })
                 .onMessage(
@@ -32,6 +35,15 @@ public final class AgenteRedActor {
                             boolean honra =
                                     estado.decideHonrarComoTrustee(msg.trustor(), config);
                             msg.replyTo().tell(new DecisionTrustee(honra));
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        SeleccionarObjetivoTanteo.class,
+                        msg -> {
+                            AgenteId objetivo =
+                                    estado.seleccionarObjetivoTanteo(
+                                            msg.vecinosActivos(), config, msg.rng());
+                            msg.replyTo().tell(new ObjetivoTanteo(objetivo));
                             return Behaviors.same();
                         })
                 .onMessage(
@@ -78,7 +90,8 @@ public final class AgenteRedActor {
                         EvaluarConfianza.class,
                         msg -> {
                             double conf =
-                                    estado.evaluarConfianza(msg.objetivo(), msg.ronda(), config);
+                                    estado.evaluarConfianza(
+                                            msg.objetivo(), msg.ronda(), config, seedConfig);
                             msg.replyTo().tell(new ConfianzaEvaluada(conf));
                             return Behaviors.same();
                         })

@@ -16,12 +16,20 @@ public final class RedConfianzaProtocol {
     public record DecidirTrustor(AgenteId socio, long ronda, ActorRef<DecisionTrustor> replyTo)
             implements AgenteMensaje {}
 
-    public record DecisionTrustor(boolean coopera) {}
+    public record DecisionTrustor(boolean coopera, boolean bloqueado) {}
 
     public record DecidirTrustee(AgenteId trustor, ActorRef<DecisionTrustee> replyTo)
             implements AgenteMensaje {}
 
     public record DecisionTrustee(boolean honra) {}
+
+    public record SeleccionarObjetivoTanteo(
+            int[] vecinosActivos,
+            java.util.SplittableRandom rng,
+            ActorRef<ObjetivoTanteo> replyTo)
+            implements AgenteMensaje {}
+
+    public record ObjetivoTanteo(AgenteId objetivo) {}
 
     public record AplicarResultadoTrustor(
             AgenteId trustee,

@@ -16,9 +16,11 @@ public record RedConfianzaConfig(
         int ventanaCeseW,
         int rondasBloqueoR,
         int fanoutF,
-        double eta,
+        double etaOmision,
+        double etaLectura,
         double lambda,
         double alpha,
+        double pesoDesconocido,
         double firmezaRecienLlegado,
         double firmezaFondo,
         double umbralPropio,
@@ -41,6 +43,7 @@ public record RedConfianzaConfig(
     public static final int DEFAULT_VENTANA_W = 20;
     public static final int DEFAULT_BLOQUEO_R = 5;
     public static final double DEFAULT_LAMBDA = 0.02;
+    public static final double DEFAULT_PESO_DESCONOCIDO = 0.50;
     public static final double DEFAULT_FIRMEZA_FONDO = 0.85;
     public static final double DEFAULT_UMBRAL = 0.45;
     public static final double DEFAULT_THETA = 0.50;
@@ -74,14 +77,21 @@ public record RedConfianzaConfig(
         if (fanoutF < 0) {
             throw new IllegalArgumentException("fanoutF must be >= 0: " + fanoutF);
         }
-        if (eta < 0.0 || eta > 1.0) {
-            throw new IllegalArgumentException("eta must be in [0, 1]: " + eta);
+        if (etaOmision < 0.0 || etaOmision > 1.0) {
+            throw new IllegalArgumentException("etaOmision must be in [0, 1]: " + etaOmision);
+        }
+        if (etaLectura < 0.0 || etaLectura > 1.0) {
+            throw new IllegalArgumentException("etaLectura must be in [0, 1]: " + etaLectura);
         }
         if (lambda < 0.0) {
             throw new IllegalArgumentException("lambda must be >= 0: " + lambda);
         }
         if (alpha < 0.0 || alpha > 1.0) {
             throw new IllegalArgumentException("alpha must be in [0, 1]: " + alpha);
+        }
+        if (pesoDesconocido < 0.0 || pesoDesconocido > 1.0) {
+            throw new IllegalArgumentException(
+                    "pesoDesconocido must be in [0, 1]: " + pesoDesconocido);
         }
         if (firmezaRecienLlegado < 0.0 || firmezaRecienLlegado > 1.0) {
             throw new IllegalArgumentException(
@@ -114,11 +124,13 @@ public record RedConfianzaConfig(
     /** Standard configuration for the {@code RecienLlegado} experiment cell. */
     public static RedConfianzaConfig defaults(
             int fanoutF,
-            double eta,
+            double etaOmision,
+            double etaLectura,
             double firmezaRecienLlegado,
             double pctTanteador,
             double pctFofoqueiro,
-            double alpha) {
+            double alpha,
+            double pesoDesconocido) {
         return new RedConfianzaConfig(
                 DEFAULT_N,
                 DEFAULT_K,
@@ -128,9 +140,11 @@ public record RedConfianzaConfig(
                 DEFAULT_VENTANA_W,
                 DEFAULT_BLOQUEO_R,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 DEFAULT_LAMBDA,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 DEFAULT_FIRMEZA_FONDO,
                 DEFAULT_UMBRAL,
@@ -146,6 +160,26 @@ public record RedConfianzaConfig(
                 TrustConfig.DEFAULT_PICARO_MULT);
     }
 
+    /** Convenience defaults with {@link #DEFAULT_PESO_DESCONOCIDO}. */
+    public static RedConfianzaConfig defaults(
+            int fanoutF,
+            double etaOmision,
+            double etaLectura,
+            double firmezaRecienLlegado,
+            double pctTanteador,
+            double pctFofoqueiro,
+            double alpha) {
+        return defaults(
+                fanoutF,
+                etaOmision,
+                etaLectura,
+                firmezaRecienLlegado,
+                pctTanteador,
+                pctFofoqueiro,
+                alpha,
+                DEFAULT_PESO_DESCONOCIDO);
+    }
+
     public RedConfianzaConfig withDimensiones(int nuevoN, int nuevoK, int nuevasRondas, int nuevoT0) {
         return new RedConfianzaConfig(
                 nuevoN,
@@ -156,9 +190,11 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 lambda,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,
@@ -184,9 +220,11 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 nuevoF,
-                eta,
+                etaOmision,
+                etaLectura,
                 lambda,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,
@@ -212,9 +250,41 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 nuevoLambda,
                 alpha,
+                pesoDesconocido,
+                firmezaRecienLlegado,
+                firmezaFondo,
+                umbralPropio,
+                theta,
+                priorFirmeza,
+                pctTanteador,
+                pctFofoqueiro,
+                pctPicaro,
+                pctSanto,
+                tamanoFragmento,
+                stake,
+                honestMultiplier,
+                picaroMultiplier);
+    }
+
+    public RedConfianzaConfig withPesoDesconocido(double nuevoPeso) {
+        return new RedConfianzaConfig(
+                n,
+                k,
+                pRewire,
+                rondas,
+                t0,
+                ventanaCeseW,
+                rondasBloqueoR,
+                fanoutF,
+                etaOmision,
+                etaLectura,
+                lambda,
+                alpha,
+                nuevoPeso,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,
@@ -240,9 +310,11 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 lambda,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,
@@ -268,9 +340,11 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 lambda,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,
@@ -296,9 +370,11 @@ public record RedConfianzaConfig(
                 ventanaCeseW,
                 rondasBloqueoR,
                 fanoutF,
-                eta,
+                etaOmision,
+                etaLectura,
                 lambda,
                 alpha,
+                pesoDesconocido,
                 firmezaRecienLlegado,
                 firmezaFondo,
                 umbralPropio,

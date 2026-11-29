@@ -174,14 +174,15 @@ public final class TablaReputacion {
      * Builds an immutable outgoing gossip fragment without mutating this table.
      *
      * @param tamanoFragmento max number of observed agents to include ({@code <= 0} sends all)
-     * @param eta per-report transmission noise probability ({@code ±1} clamped {@code >= 0})
+     * @param etaOmision per-report transmission omission probability ({@code ∈ [0, 1]}); omitted
+     *     reports are simply dropped in transit so replicated state is never corrupted
      * @param objetivoFofoqueiro optional target whose {@code buenas <-> malas} are swapped in
      *     transit (never in local state)
      * @param rng seeded RNG
      */
     public Map<AgenteId, Map<AgenteId, Cuentas>> prepararFragmento(
             int tamanoFragmento,
-            double eta,
+            double etaOmision,
             AgenteId objetivoFofoqueiro,
             RandomGenerator rng) {
         if (tabla.isEmpty()) {
@@ -197,9 +198,9 @@ public final class TablaReputacion {
                 continue;
             }
             boolean swapFofoca = objetivoFofoqueiro != null && objetivoFofoqueiro.equals(obs);
-            if (!swapFofoca && eta == 0.0) {
+            if (!swapFofoca && etaOmision == 0.0) {
                 fragmento.put(obs, new HashMap<>(orig));
-            } else if (eta == 0.0) {
+            } else if (etaOmision == 0.0) {
                 Map<AgenteId, Cuentas> out = new HashMap<>(orig.size() * 2);
                 for (Map.Entry<AgenteId, Cuentas> e : orig.entrySet()) {
                     Cuentas c = e.getValue();
@@ -207,21 +208,23 @@ public final class TablaReputacion {
                 }
                 fragmento.put(obs, out);
             } else {
-                // Canonical key order so noise RNG draws are 100% deterministic across runs.
+                // Canonical key order so omission RNG draws are 100% deterministic across runs.
                 AgenteId[] keys = orig.keySet().toArray(new AgenteId[0]);
                 Arrays.sort(keys);
                 Map<AgenteId, Cuentas> out = new HashMap<>(keys.length * 2);
                 for (AgenteId k : keys) {
+                    if (rng.nextDouble() < etaOmision) {
+                        continue;
+                    }
                     Cuentas c = orig.get(k);
                     if (swapFofoca) {
                         c = new Cuentas(c.malas(), c.buenas(), c.ultimaRonda());
                     }
-                    if (rng.nextDouble() < eta) {
-                        c = aplicarRuido(c, rng);
-                    }
                     out.put(k, c);
                 }
-                fragmento.put(obs, out);
+                if (!out.isEmpty()) {
+                    fragmento.put(obs, out);
+                }
             }
         }
         return fragmento;
@@ -285,16 +288,6 @@ public final class TablaReputacion {
 
         Collections.sort(elegidos);
         return elegidos;
-    }
-
-    static Cuentas aplicarRuido(Cuentas c, RandomGenerator rng) {
-        boolean perturbarBuenas = rng.nextBoolean();
-        long delta = rng.nextBoolean() ? 1L : -1L;
-        if (perturbarBuenas) {
-            return new Cuentas(Math.max(0L, c.buenas() + delta), c.malas(), c.ultimaRonda());
-        } else {
-            return new Cuentas(c.buenas(), Math.max(0L, c.malas() + delta), c.ultimaRonda());
-        }
     }
 
     /** Pure CRDT point-wise join of two reputation tables (commutative, associative, idempotent). */
