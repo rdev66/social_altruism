@@ -122,3 +122,41 @@ Resultado del inversor = valor entregado − pagado − costes de verificación 
 | Sin instituciones | 0.40 | 6 | Muchos pícaros, feedback lento | **VERIFICADOR_ESCALONADO** (mean≈191.3; GRADUAL≈160.5; VERIFICADOR≈136.5) |
 
 **Lectura:** gradual gana en la mayor parte del mapa; verificar al principio (VERIFICADOR_ESCALONADO) compensa cuando el retraso es grande. Las observaciones llevan `contractorId` para no reaccionar a entregas tardías del contratista anterior tras un cambio.
+
+## Red y fofoca
+
+Extensión del paquete `dev.freireservices.social_altruism.trust` que estudia la **emergencia de confianza y reputación en redes de mundo pequeño** (Watts–Strogatz) comparando una **sociedad de alta confianza** (baja explotación o cumplimiento institucional) frente a un **entorno sin instituciones formales**, donde la disciplina emerge únicamente de experiencia directa, firmeza individual y propagación descentralizada entre vecinos.
+
+### Componentes del modelo
+
+- **Red de mundo pequeño (`Red`)**: grafo no dirigido Watts–Strogatz reproducible (`Red.generar(n, k, p, seed)`) con asignación determinista de comunidades y marcado de nodos puente (`esPuente` si y solo si el nodo enlaza al menos 2 comunidades distintas).
+- **Reputación como CRDT G-Counter (`Cuentas`, `TablaReputacion`)**: cada agente mantiene `observado -> (observador -> Cuentas(buenas, malas, ultimaRonda))`. Los contadores son estrictamente monótonos (nunca se decrementan) y la fusión punto a punto toma `Math.max` en los tres campos (conmutativa, asociativa e idempotente). Cada agente solo escribe su propia entrada como observador; el chisme entrante nunca sobrescribe los registros propios.
+- **Confianza con decaimiento solo en lectura (`Confianza`)**: el estado CRDT replicado nunca muta al consultar confianza. El decaimiento exponencial \(w = e^{-\lambda (t - t_{\text{últ}})}\) se aplica únicamente al leer, combinando la media posterior Beta directa con reportes indirectos ponderados por la confianza directa en cada informante (sin recursión).
+- **Anti-entropía y ruido (`MotorRedConfianza`, `AgenteRedActor`, `RedConfianzaActorRunner`)**: en cada ronda cada agente ejecuta interacciones pareadas de confianza (reutilizando los multiplicadores económicos base de v2) y realiza intercambio *push-pull* con `f` vecinos elegidos con semilla (`f = 0` equivale al grupo de control con experiencia directa exclusivamente). Con probabilidad `eta` los reportes transmitidos sufren ruido (`±1` acotado a `≥ 0`). Disponible tanto en motor síncrono determinista para barridos masivos como sobre actores **Apache Pekko Typed** con equivalencia verificada por semilla.
+- **Tipos de agente y firmeza operacionalizada (`ParticipantType`)**: se extiende el enum existente con:
+  - `TANTEADOR`: pone a prueba a desconocidos y explota si su estimación de firmeza del interlocutor es menor que `theta`; actualiza dicha estimación según la fracción de defecciones pasadas que recibieron represalia.
+  - `FOFOQUEIRO`: al propagar reputación intercambia `buenas <-> malas` de un objetivo elegido sin corromper jamás su propia observación directa.
+  - `PUENTE`: nodo con aristas inter-comunidad que prioriza el intercambio de reputación entre comunidades distintas.
+  - **Firmeza** \(\in [0, 1]\): probabilidad de que, tras sufrir una defección, el agente (a) rechace cooperar con ese socio durante `R` rondas (asumiendo el coste de oportunidad del excedente cooperativo) y (b) registre y propague la mala experiencia; con probabilidad \(1 - \text{firmeza}\) cede sin represalia ni registro público.
+
+### Inspiración conceptual
+
+Las mecánicas de difusión periódica de tablas de reputación se inspiran conceptualmente en **Apache Gossip** (Apache License 2.0) — específicamente las ideas de rondas periódicas de anti-entropía *push-pull*, acumulación de evidencia/fallos y fusión libre de conflictos — reinterpretadas de forma independiente para el modelo de reputación, sin copiar ni enlazar código externo.
+
+### Experimento `RecienLlegado` y barrido
+
+Un agente nuevo entra en la ronda `t0` sin historial y con firmeza fija; se registran por ronda `explotado_ronda`, `veces_explotado_acum`, `confianza_media_recibida`, `payoff_acumulado` y `ronda_cese` (primera ronda a partir de `t0` tras la cual transcurren `W` rondas consecutivas sin explotación).
+
+```bash
+# Muestra rápida (n=100, 200 rondas, 5 semillas) → results/trust_<timestamp>.csv + .json
+mvn -q exec:java \
+  -Dexec.mainClass=dev.freireservices.social_altruism.trust.ExperimentoRecienLlegado \
+  -Dexec.args="--sample --n=100 --rondas=200 --seeds=5"
+
+# Barrido cartesiano completo por defecto (f × eta × firmeza × %tanteador × %fofoqueiro × alpha, 30 semillas/celda)
+mvn -q exec:java \
+  -Dexec.mainClass=dev.freireservices.social_altruism.trust.ExperimentoRecienLlegado
+```
+
+Los archivos generados `results/trust_<timestamp>.csv` y `results/trust_<timestamp>.json` están ignorados en `.gitignore`.
+

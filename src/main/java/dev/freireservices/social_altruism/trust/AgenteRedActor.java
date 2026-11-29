@@ -1,0 +1,98 @@
+package dev.freireservices.social_altruism.trust;
+
+import dev.freireservices.social_altruism.chat.participant.ParticipantType;
+import dev.freireservices.social_altruism.trust.RedConfianzaProtocol.*;
+import org.apache.pekko.actor.typed.Behavior;
+import org.apache.pekko.actor.typed.javadsl.Behaviors;
+
+import java.util.Map;
+
+/**
+ * Pekko Typed actor encapsulating one network agent's {@link AgenteEstado} and CRDT {@link
+ * TablaReputacion}.
+ */
+public final class AgenteRedActor {
+
+    private AgenteRedActor() {}
+
+    public static Behavior<AgenteMensaje> create(AgenteEstado estado, RedConfianzaConfig config) {
+        return Behaviors.receive(AgenteMensaje.class)
+                .onMessage(
+                        DecidirTrustor.class,
+                        msg -> {
+                            boolean coopera =
+                                    estado.decideCooperarComoTrustor(
+                                            msg.socio(), msg.ronda(), config);
+                            msg.replyTo().tell(new DecisionTrustor(coopera));
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        DecidirTrustee.class,
+                        msg -> {
+                            boolean honra =
+                                    estado.decideHonrarComoTrustee(msg.trustor(), config);
+                            msg.replyTo().tell(new DecisionTrustee(honra));
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        AplicarResultadoTrustor.class,
+                        msg -> {
+                            estado.sumarPayoff(msg.deltaPayoff());
+                            estado.aplicarResultadoComoTrustor(
+                                    msg.trustee(),
+                                    msg.trusteeHonro(),
+                                    msg.retaliate(),
+                                    msg.ronda(),
+                                    config.rondasBloqueoR());
+                            msg.replyTo().tell(new Ack());
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        AplicarResultadoTrustee.class,
+                        msg -> {
+                            estado.sumarPayoff(msg.deltaPayoff());
+                            if (msg.defeccione()
+                                    && estado.tipo() == ParticipantType.TANTEADOR) {
+                                estado.registrarResultadoDefeccion(
+                                        msg.trustor(), msg.recibioRepresalia());
+                            }
+                            msg.replyTo().tell(new Ack());
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        PrepararFragmentoGossip.class,
+                        msg -> {
+                            Map<AgenteId, Map<AgenteId, Cuentas>> frag =
+                                    estado.prepararFragmentoGossip(config, msg.rng());
+                            msg.replyTo().tell(new FragmentoGossip(frag));
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        FusionarFragmentoGossip.class,
+                        msg -> {
+                            estado.tabla().fusionar(msg.fragmento());
+                            msg.replyTo().tell(new Ack());
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        EvaluarConfianza.class,
+                        msg -> {
+                            double conf =
+                                    estado.evaluarConfianza(msg.objetivo(), msg.ronda(), config);
+                            msg.replyTo().tell(new ConfianzaEvaluada(conf));
+                            return Behaviors.same();
+                        })
+                .onMessage(
+                        ConsultarEstado.class,
+                        msg -> {
+                            msg.replyTo()
+                                    .tell(
+                                            new EstadoCapturado(
+                                                    estado.id(),
+                                                    estado.payoffAcumulado(),
+                                                    estado.tabla().snapshot()));
+                            return Behaviors.same();
+                        })
+                .build();
+    }
+}

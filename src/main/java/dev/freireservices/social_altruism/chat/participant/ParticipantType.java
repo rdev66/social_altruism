@@ -4,5 +4,8 @@ public enum ParticipantType {
     SANTO,
     JUSTICIERO,
     PICARO,
+    TANTEADOR,
+    FOFOQUEIRO,
+    PUENTE,
 
 }
