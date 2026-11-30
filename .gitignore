@@ -181,3 +181,5 @@ README.html
 .exercism
 /target/
 /.idea/
+results/trust_[0-9]*.csv
+results/trust_[0-9]*.json

@@ -160,6 +160,11 @@ public class Participant {
                             previousContributions == null
                                     || previousContributions.values().stream()
                                             .allMatch(c -> c > 0);
+                    case TANTEADOR, FOFOQUEIRO, PUENTE ->
+                            throw new UnsupportedOperationException(
+                                    "ParticipantType "
+                                            + participantType
+                                            + " is only supported in the trust network model");
                 };
 
         if (!collaborate || participantCoins <= 0) {
